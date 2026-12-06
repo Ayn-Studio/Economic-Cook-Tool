@@ -10,6 +10,10 @@ from concurrent.futures import ThreadPoolExecutor
 from . import config, duree, toml_assets, ue
 from .chemins import EXT_CUIT, Montages, lire_taille_cuite, norm, octets_lisibles
 
+import re
+from . import analyse as analyse_mod
+
+_RE_PLUGIN_CUIT = re.compile(r"(?:^|/)Plugins/(?:[^/]+/)*?([^/]+)/Content(?:/|$)")
 MARQUEUR = ".eco_cook_map"
 SUFFIXE_TMP = ".tmp_eco"
 SUFFIXE_PRECEDENT = ".precedent"
@@ -45,6 +49,25 @@ def a_dx_liste(chemins, taches=None):
     n = taches or min(16, max(4, (os.cpu_count() or 4)))
     with ThreadPoolExecutor(max_workers=n) as ex:
         return dict(zip(chemins, ex.map(a_dx, chemins)))
+
+
+def fichiers_citant(chemins, noms):
+    """{nom: nb de fichiers} : combien de .uasset/.umap contiennent un chemin de paquet « /Nom/... » (en-tête, sans lire les .uexp)."""
+    noms = list(noms)
+    if not noms or not chemins:
+        return {}
+    rx = re.compile(rb"(?<![A-Za-z0-9_])/(" + b"|".join(re.escape(n.encode()) for n in noms) + rb")/")
+
+    def un(p):
+        with open(p, "rb") as f:
+            return {m.group(1).decode() for m in rx.finditer(f.read())}
+
+    out = {}
+    with ThreadPoolExecutor(max_workers=min(16, max(4, os.cpu_count() or 4))) as ex:
+        for s in ex.map(un, chemins):
+            for n in s:
+                out[n] = out.get(n, 0) + 1
+    return out
 
 
 def _arbre(d):
@@ -152,6 +175,7 @@ def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_fina
     stats = {"liens": 0, "copies": 0}
     vus = {}
     hors = {}
+    plugins_cuits = {}
     with duree.etape("assemblage : fichiers cuits (liens durs)"):
         for lot in cuisson["lots"]:
             for src, pref, libelle in _sources_pack(cfg, mnt, lot["sortie"]):
@@ -178,15 +202,38 @@ def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_fina
                 if os.path.normcase(norm(r)) in gardes:
                     ds[:] = []
                     continue
+                rel = norm(os.path.relpath(r, lot["sortie"]))
+                m = _RE_PLUGIN_CUIT.search(rel)
                 for f in fs:
                     if f.endswith(EXT_CUIT):
-                        k = "/".join(norm(os.path.relpath(r, lot["sortie"])).split("/")[:5])
+                        k = "/".join(rel.split("/")[:5])
                         hors[k] = hors.get(k, 0) + os.path.getsize(os.path.join(r, f))
+                        if m and f.endswith((".uasset", ".umap")):
+                            plugins_cuits[m.group(1)] = plugins_cuits.get(m.group(1), 0) + 1
     R["fichiers"] = len(vus)
     R["octets"] = sum(vus.values())
     R["liens_durs"] = stats["liens"]
     R["copies"] = stats["copies"]
     R["cuit_hors_pack"] = dict(sorted(hors.items(), key=lambda kv: -kv[1])[:20])
+    packs = toml_assets.inventaire_packs(cfg["packs_assets"]) if cfg["packs_assets"] else {}
+    R["plugins_cuits_non_fournis"] = {}
+    with duree.etape("assemblage : plugins cités par le pack"):
+        # le cooker cuit aussi du contenu de plugins que personne n'utilise : on n'alerte que si un paquet du pack CITE le montage
+        candidats = {n: c for n, c in plugins_cuits.items() if analyse_mod.alerte_montage(cfg, "/" + n, c, packs)}
+        cites = fichiers_citant(["%s/%s" % (pack, k) for k in vus if k.endswith((".uasset", ".umap"))], candidats)
+    non_cites = {}
+    for nom, n in sorted(candidats.items(), key=lambda kv: -kv[1]):
+        if cites.get(nom):
+            R["plugins_cuits_non_fournis"][nom] = n
+            R["alertes"].append(analyse_mod.alerte_montage(cfg, "/" + nom, n, packs).replace(
+                "paquets cuits de", "paquets cuits (cités par %d fichiers du pack) de" % cites[nom]))
+        else:
+            non_cites[nom] = n
+    R["plugins_cuits_non_cites"] = non_cites
+    if non_cites:
+        R["alertes"].append("NOTE : le cooker a aussi cuit du contenu de plugins que ni le pack ni un prérequis ne fournit et qu'AUCUN fichier du pack ne cite "
+                            "(ignoré) : %s. S'ils manquent en jeu, les ajouter aux plugins du moteur (moteur_inclus) ou à un prérequis"
+                            % ", ".join("/%s %d" % kv for kv in list(non_cites.items())[:10]))
     print("  assemblage : %d fichiers (%d liens durs, %d copies)" % (len(vus), stats["liens"], stats["copies"]), flush=True)
 
     # ---- 2. garde-fou shaders

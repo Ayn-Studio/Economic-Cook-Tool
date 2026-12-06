@@ -77,23 +77,29 @@ def plugins_non_fournis(cfg, fermeture, packs):
         durs[k] = durs.get(k, 0) + 1
     alertes, manquants = [], {}
     for k, n in sorted(durs.items(), key=lambda kv: -kv[1]):
-        four = fournis.get(k.lower())
-        if four == "moteur_inclus":
-            continue
-        if four and four.lower() in requis:
-            continue
-        manquants[k] = n
-        court = k.rsplit("/", 1)[-1]
-        if four:
-            alertes.append("PLUGIN/DOSSIER HORS PACK : %d paquets durs de %s sont fournis par le pack « %s », qui n'est PAS dans les prérequis du nouveau pack "
-                           "(l'ajouter aux prérequis, sinon le pack sera cassé au chargement)" % (n, k, four))
-        elif k.lower().startswith("/game/") or k.lower() == "/game":
-            alertes.append("DOSSIER HORS PACK : %d paquets durs de %s ne seront dans aucun pack (dossier du projet hors des dossiers du pack : "
-                           "l'ajouter aux dossiers du pack, ou à un pack prérequis)" % (n, k))
-        else:
-            alertes.append("PLUGIN MOTEUR NON FOURNI : %d paquets durs de %s ne seront dans aucun pack : ajouter %s aux plugins du moteur "
-                           "(moteur_inclus) ou à un pack prérequis ?" % (n, k, court))
+        al = alerte_montage(cfg, k, n, packs, "durs")
+        if al:
+            manquants[k] = n
+            alertes.append(al)
     return alertes, manquants
+
+
+def alerte_montage(cfg, racine, n, packs, genre="cuits"):
+    """Texte d'alerte si le montage `racine` (/Water, /Game/Dossier) n'est fourni par rien (ni moteur_inclus, ni pack prérequis), sinon None."""
+    fournis = montages_fournis(cfg, packs)
+    requis = {r.lower() for r in (cfg.get("prerequis") or [])}
+    four = fournis.get(racine.lower())
+    if four == "moteur_inclus" or (four and four.lower() in requis):
+        return None
+    court = racine.rsplit("/", 1)[-1]
+    if four:
+        return ("PLUGIN/DOSSIER HORS PACK : %d paquets %s de %s sont fournis par le pack « %s », qui n'est PAS dans les prérequis du nouveau pack "
+                "(l'ajouter aux prérequis, sinon le pack sera cassé au chargement)" % (n, genre, racine, four))
+    if racine.lower().startswith("/game"):
+        return ("DOSSIER HORS PACK : %d paquets %s de %s ne seront dans aucun pack (dossier du projet hors des dossiers du pack : "
+                "l'ajouter aux dossiers du pack, ou à un pack prérequis)" % (n, genre, racine))
+    return ("PLUGIN MOTEUR NON FOURNI : %d paquets %s de %s ne seront dans aucun pack : ajouter %s aux plugins du moteur (moteur_inclus) "
+            "ou à un pack prérequis ?" % (n, genre, racine, court))
 
 
 def estimer(cfg, mnt, fermeture, rac_extra, packs=None):

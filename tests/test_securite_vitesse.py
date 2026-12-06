@@ -236,6 +236,29 @@ class PluginMoteur(unittest.TestCase):
         self.assertIn("prérequis", al[0])
 
 
+class PluginCuit(unittest.TestCase):
+    def test_regex_plugin_cuit(self):
+        for rel, nom in (("Engine/Plugins/Runtime/Water/Content/Materials", "Water"), ("Proj/Plugins/Landmass/Content", "Landmass"),
+                         ("Engine/Plugins/FX/Niagara/Content", "Niagara")):
+            self.assertEqual(assemblage._RE_PLUGIN_CUIT.search(rel).group(1), nom)
+        self.assertIsNone(assemblage._RE_PLUGIN_CUIT.search("Engine/Content/EngineMaterials"))
+        self.assertIsNone(assemblage._RE_PLUGIN_CUIT.search("Proj/Content/Dos"))
+
+    def test_alerte_apres_cuisson_selon_moteur_inclus(self):
+        cfg = {"plugin": True, "dossiers_pack": ["P"], "moteur_inclus": [], "prerequis": []}
+        self.assertIn("PLUGIN MOTEUR NON FOURNI", analyse.alerte_montage(cfg, "/Water", 30, {}))
+        cfg["moteur_inclus"] = ["Water"]
+        self.assertIsNone(analyse.alerte_montage(cfg, "/Water", 30, {}))
+
+
+class Citations(Temporaire):
+    def test_fichiers_citant(self):
+        ecrire(self.d + "/a.uasset", b"\x00/Water/Materials/M\x00/Game/X\x00")
+        ecrire(self.d + "/b.uasset", b"/MonDossier/Assets/Truc /Landmass/L")
+        r = assemblage.fichiers_citant([self.d + "/a.uasset", self.d + "/b.uasset"], ["Water", "Assets", "Landmass"])
+        self.assertEqual(r, {"Water": 1, "Landmass": 1})      # « /Assets/ » dans un chemin du jeu n'est pas le montage /Assets
+
+
 class AnalyseReutilisee(Temporaire):
     def faux_mnt(self, fichiers):
         return types.SimpleNamespace(fichier_source=lambda r: fichiers.get(r))

@@ -155,9 +155,10 @@ Le vérificateur ne lit que les références dures : pour une certitude complèt
 - **`nettoyer` ne supprime que ce que l'outil a créé.** Le dossier de travail porte un fichier `.eco_cook_travail`, la copie légère un fichier
   `.eco_cook_copie` ; sans eux, `nettoyer` refuse. Il refuse aussi une racine de disque, et un dossier de travail qui est (ou contient) ton
   projet, le `.uproject`, la sortie ou l'ancien pack.
-- **Plugin du moteur oublié ?** Si une référence dure vise un plugin du moteur (`/Water`, `/Landmass`, `/Niagara`…) que ni « Plugins du moteur »,
-  ni un pack prérequis ne fournit, l'analyse affiche une ALERTE (« 54 paquets durs de /Water ne seront dans aucun pack : ajouter Water aux
-  plugins du moteur ? »), dans la console, le journal de la fenêtre et le rapport. Ne livre pas le pack avant de l'avoir réglée.
+- **Plugin du moteur oublié ?** Deux contrôles. À l'analyse : si une référence dure vise un plugin du moteur (`/Water`, `/Landmass`, `/Niagara`…)
+  que ni « Plugins du moteur », ni un pack prérequis ne fournit, ALERTE (« 54 paquets durs de /Water ne seront dans aucun pack : ajouter Water
+  aux plugins du moteur ? »). Après la cuisson : si le cooker a cuit du contenu de plugin qu'aucun pack ne fournit, ALERTE quand un fichier du
+  pack le cite, simple NOTE sinon (liste des plugins). Console, journal de la fenêtre et rapport. Règle l'alerte avant de livrer le pack.
 - **Prends un SSD.** Dossier de travail et sortie sur un SSD (NVMe de préférence) : la cuisson et l'assemblage sont bien plus rapides. Sur un
   disque rotatif, l'outil te prévient (sans bloquer). Par défaut la fenêtre travaille dans `Saved/EconomicCook` du projet.
 - **Assemblage rapide.** Les fichiers cuits sont reliés au pack par des liens durs (pas de copie, pas de place en plus) ; si le travail et la
