@@ -7,7 +7,8 @@ demandes en plus, cuit uniquement ça et écrit un pack nanos prêt à l'emploi,
 > *English summary — Economic Cook Tool is an Unreal Engine 5 editor plugin and CLI for nanos world servers. Pick your maps, it computes
 > their full dependency closure (hard and soft references, World Partition external actors, assets referenced from your Lua code), cooks
 > only that, and writes a ready-to-use nanos asset pack next to your old one. On our test projects, packs shrank by up to 82 % with zero
-> missing assets. The UI and docs are in French for now.*
+> missing assets. The UI and docs are in French for now. Free to use, even for
+> commercial servers; reselling it is not allowed (PolyForm Shield 1.0.0).*
 
 ---
 
@@ -169,6 +170,16 @@ outils/
   cuisson_map.py                    raccourci vers la ligne de commande
   verifier_pack/                    vérificateur d'imports (C#)
 ```
+
+## Licence
+
+Economic Cook Tool est sous licence [PolyForm Shield 1.0.0](LICENSE.md). En clair :
+
+- ✅ tu peux l'utiliser gratuitement, y compris pour un serveur nanos world qui gagne de l'argent ;
+- ✅ tu peux le modifier et partager tes modifications, en gardant la licence et la mention « Ayn Studio » ;
+- ❌ tu ne peux pas le **vendre**, ni t'en servir pour proposer un outil concurrent.
+
+Ce résumé n'a pas de valeur juridique : seul le texte de [LICENSE.md](LICENSE.md) fait foi.
 
 ---
 
