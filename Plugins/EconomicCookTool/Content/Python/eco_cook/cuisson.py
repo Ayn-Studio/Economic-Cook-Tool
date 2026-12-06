@@ -3,8 +3,9 @@ import json
 import os
 import re
 import shutil
+import time
 
-from . import ue
+from . import duree, ue
 from .chemins import norm
 
 REGLAGES = ["-ini:Game:[/Script/UnrealEd.ProjectPackagingSettings]:bShareMaterialShaderCode=False",  # sinon matériaux gris dans nanos
@@ -61,7 +62,8 @@ def cuire(cfg, mnt, uproject_travail, racines_extra, dossier_travail):
         print("cuisson lot %d/%d : %d carte(s), %d racines, ligne de commande %d caractères" % (i, len(lots), len(lot["maps"]), len(lot["paquets"]), long), flush=True)
         if long > 15500:
             raise SystemExit("ligne de commande trop longue (%d) : baisser lot_max_caracteres" % long)
-        code = ue.lancer(cmd, journal)
+        with duree.etape("cuisson lot %d/%d" % (i, len(lots))):
+            code = ue.lancer(cmd, journal)
         txt = open(journal, "r", encoding="utf-8", errors="replace").read()
         cuits = re.findall(r"Packages Cooked: (\d+)", txt)
         erreurs = [l for l in txt.splitlines() if "Error: " in l and "LogCook" in l or "Error: " in l and "LogShader" in l]
@@ -74,6 +76,7 @@ def cuire(cfg, mnt, uproject_travail, racines_extra, dossier_travail):
             raise SystemExit("cuisson du lot %d en échec (code %d, dossier %s présent=%s) : voir %s" % (i, code, info["dossier_projet"], os.path.isdir(info["dossier_projet"]), journal))
         R["lots"].append(info)
     # piège C2 : une racine demandée mais non cuite (ex. -COOKDIR) -> comparer aux fichiers cuits de tous les lots
+    _t_ctl = time.time()
     cuits = set()
     for info in R["lots"]:
         for d, _, fs in os.walk(info["sortie"]):
@@ -95,6 +98,9 @@ def cuire(cfg, mnt, uproject_travail, racines_extra, dossier_travail):
                 break
         if not ok:
             R["manquantes"].append(r)
+    d_ctl = time.time() - _t_ctl
+    duree._ETAPES["cuisson : contrôle des racines cuites"] = round(d_ctl, 1)
+    print("  [durée] cuisson : contrôle des racines cuites : %s" % duree.lisible(d_ctl), flush=True)
     if R["manquantes"]:
         print("ALERTE : %d racine(s) demandée(s) NON cuites (ex. %s)" % (len(R["manquantes"]), R["manquantes"][:3]), flush=True)
     json.dump(R, open(dossier_travail + "/cuisson.json", "w", encoding="utf-8"), indent=1, ensure_ascii=False)

@@ -3,7 +3,7 @@ import json
 import os
 import re
 
-from . import config, toml_assets, ue
+from . import config, duree, toml_assets, ue
 from .chemins import Montages, lire_taille_cuite, norm, octets_lisibles
 
 SCRIPT_UE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "analyse_ue.py")
@@ -48,7 +48,55 @@ def cle_ancien(cfg, paquet):
     return p.split("/", 1)[1]
 
 
-def estimer(cfg, mnt, fermeture, rac_extra):
+def montages_fournis(cfg, packs):
+    """({racine_minuscule: 'pack'}, {racine_minuscule: 'prérequis'}) : montages que le jeu aura au chargement, hors pack cuit."""
+    packs = packs or {}
+    fournis = {}
+    for m in cfg.get("moteur_inclus", []):
+        fournis["/" + m.lower()] = "moteur_inclus"
+    for nom, info in packs.items():
+        pref = "/" if info.get("plugin") else "/game/"
+        for f in info.get("unreal_folders", []):
+            fournis.setdefault((pref + f).lower(), nom)
+    return fournis
+
+
+def plugins_non_fournis(cfg, fermeture, packs):
+    """Alertes : racines hors pack atteintes par au moins une référence DURE (hors /Engine, /Script) dont le montage n'est ni dans
+    moteur_inclus, ni dans les unreal_folders d'un pack des dossiers Assets donnés, ni d'un prérequis.
+    -> (alertes, {racine: nb_paquets_durs})"""
+    P = fermeture["paquets"]
+    fournis = montages_fournis(cfg, packs)
+    requis = {r.lower() for r in (cfg.get("prerequis") or [])}
+    durs = {}
+    for nom, info in P.items():
+        if nom.startswith(("/Script/", "/Engine/")) or nom == "/Engine" or config.dans_pack(cfg, nom) or not info.get("dur"):
+            continue
+        parts = nom.strip("/").split("/")
+        k = ("/Game/" + parts[1]) if parts[0].lower() == "game" and len(parts) > 2 else "/" + parts[0]
+        durs[k] = durs.get(k, 0) + 1
+    alertes, manquants = [], {}
+    for k, n in sorted(durs.items(), key=lambda kv: -kv[1]):
+        four = fournis.get(k.lower())
+        if four == "moteur_inclus":
+            continue
+        if four and four.lower() in requis:
+            continue
+        manquants[k] = n
+        court = k.rsplit("/", 1)[-1]
+        if four:
+            alertes.append("PLUGIN/DOSSIER HORS PACK : %d paquets durs de %s sont fournis par le pack « %s », qui n'est PAS dans les prérequis du nouveau pack "
+                           "(l'ajouter aux prérequis, sinon le pack sera cassé au chargement)" % (n, k, four))
+        elif k.lower().startswith("/game/") or k.lower() == "/game":
+            alertes.append("DOSSIER HORS PACK : %d paquets durs de %s ne seront dans aucun pack (dossier du projet hors des dossiers du pack : "
+                           "l'ajouter aux dossiers du pack, ou à un pack prérequis)" % (n, k))
+        else:
+            alertes.append("PLUGIN MOTEUR NON FOURNI : %d paquets durs de %s ne seront dans aucun pack : ajouter %s aux plugins du moteur "
+                           "(moteur_inclus) ou à un pack prérequis ?" % (n, k, court))
+    return alertes, manquants
+
+
+def estimer(cfg, mnt, fermeture, rac_extra, packs=None):
     """Classe la fermeture, estime les tailles. -> dict"""
     P = fermeture["paquets"]
     dans, hors, manquants, generes = {}, {}, [], 0
@@ -79,6 +127,7 @@ def estimer(cfg, mnt, fermeture, rac_extra):
          "hors_pack_exemples": {k: v[:5] for k, v in hors.items()},
          "manquants": sorted(set(manquants))[:200], "n_manquants": len(set(manquants)),
          "absents_du_registre": fermeture.get("absents_du_registre", [])[:50]}
+    R["alertes_plugins"], R["plugins_non_fournis"] = plugins_non_fournis(cfg, fermeture, packs)
     # tailles
     src_total = sum(mnt.taille_source(n) for n in dans)
     R["taille_source"] = src_total
@@ -158,8 +207,63 @@ def croisements(cfg, retirees, dossiers_assets, exclus):
     return out
 
 
-def analyser(cfg, dossier_travail, uproject_travail, lancer_ue=True):
-    """Analyse complète. Écrit analyse.json dans dossier_travail. Renvoie le dict."""
+VERSION_ANALYSE = "0.7.0"   # change quand le contenu de analyse.json change : invalide les analyses mises de côté
+CLES_EMPREINTE = ("uproject", "moteur", "maps", "liste_blanche", "lua", "packs_assets", "ancien_pack", "nom_pack", "dossiers_pack", "plugin",
+                  "moteur_inclus", "avant_packs", "dossiers_plugins_en_plus", "prerequis")
+
+
+def _stat_fichier(p):
+    try:
+        s = os.stat(p)
+        return [s.st_mtime_ns, s.st_size]
+    except OSError:
+        return None
+
+
+def empreinte(cfg, mnt, racines):
+    """Résumé de ce dont dépend l'analyse : réglages utiles + date/taille des .uasset/.umap des cartes et des racines
+    + liste blanche en fichier + Assets.toml de l'ancien pack. Deux analyses de même empreinte donnent le même résultat."""
+    cles = {k: cfg.get(k) for k in CLES_EMPREINTE}
+    fich = {}
+    for r in sorted(racines):
+        src = mnt.fichier_source(r)
+        fich[r] = _stat_fichier(src) if src else None
+    aux = {}
+    lbf = (cfg.get("liste_blanche") or {}).get("fichier")
+    if lbf:
+        aux["liste_blanche_fichier"] = _stat_fichier(lbf)
+    if cfg.get("ancien_pack"):
+        aux["ancien_toml"] = _stat_fichier(os.path.join(cfg["ancien_pack"], "Assets.toml"))
+    for b in cfg.get("packs_assets") or []:
+        aux["assets:" + b] = _stat_fichier(b)
+    if cfg.get("lua") and os.path.isdir(cfg["lua"]):
+        aux["lua"] = _stat_fichier(cfg["lua"])
+    import hashlib
+    brut = json.dumps({"v": VERSION_ANALYSE, "cfg": cles, "racines": fich, "aux": aux}, sort_keys=True, default=str)
+    return hashlib.sha256(brut.encode("utf-8")).hexdigest()
+
+
+def analyse_fraiche(dossier_travail, emp):
+    """analyse.json déjà écrite pour la même empreinte ? -> dict ou None."""
+    try:
+        with open(dossier_travail + "/analyse_empreinte.json", encoding="utf-8") as f:
+            e = json.load(f)
+        if e.get("empreinte") != emp:
+            return None
+        for n in ("analyse.json", "fermeture_paquets.json"):
+            if not os.path.isfile(dossier_travail + "/" + n):
+                return None
+        with open(dossier_travail + "/analyse.json", encoding="utf-8") as f:
+            R = json.load(f)
+        R["_reutilisee_depuis"] = e.get("heure", "")
+        return R
+    except (OSError, ValueError):
+        return None
+
+
+def analyser(cfg, dossier_travail, uproject_travail, lancer_ue=True, reutiliser=False):
+    """Analyse complète. Écrit analyse.json dans dossier_travail. Renvoie le dict.
+    reutiliser=True : si une analyse de même empreinte existe déjà dans dossier_travail, elle est reprise sans relancer Unreal."""
     cfg = config.completer(cfg)
     mnt = Montages(cfg["uproject"], cfg["moteur"] or None, cfg["dossiers_plugins_en_plus"])
     packs = toml_assets.inventaire_packs(cfg["packs_assets"]) if cfg["packs_assets"] else {}
@@ -175,17 +279,35 @@ def analyser(cfg, dossier_travail, uproject_travail, lancer_ue=True):
          "liste_blanche_lua": extra["paquets"],
          "lua": None if not extra["lua"] else {k: v for k, v in extra["lua"].items() if k != "resolues"} |
          {"resolues": [{"pack": r["pack"], "cle": r["cle"], "paquet": r["paquet"]} for r in extra["lua"]["resolues"]]}}
+    emp = empreinte(cfg, mnt, list(racines)) if lancer_ue else ""
+    if lancer_ue and reutiliser:
+        R0 = analyse_fraiche(dossier_travail, emp)
+        if R0:
+            print("analyse : réutilisée (même config, mêmes cartes et racines, faite à %s) : Unreal n'est pas relancé ; --reanalyser pour la refaire"
+                  % R0["_reutilisee_depuis"], flush=True)
+            return R0
     if lancer_ue:
-        fer = fermeture_ue(cfg, mnt, uproject_travail, list(racines), dossier_travail)
-        R["fermeture"] = estimer(cfg, mnt, fer, extra)
+        with duree.etape("analyse : fermeture Asset Registry (Unreal)"):
+            fer = fermeture_ue(cfg, mnt, uproject_travail, list(racines), dossier_travail)
+        with duree.etape("analyse : estimation", afficher=False):
+            R["fermeture"] = estimer(cfg, mnt, fer, extra, packs)
         retirees = R["fermeture"].pop("_ancien_cles_retirees", [])
         R["fermeture"]["paquets_noms"] = None
         os.makedirs(dossier_travail, exist_ok=True)
-        json.dump(sorted(fer["paquets"]), open(dossier_travail + "/fermeture_paquets.json", "w", encoding="utf-8"))
+        with open(dossier_travail + "/fermeture_paquets.json", "w", encoding="utf-8") as f:
+            json.dump(sorted(fer["paquets"]), f)
+        for a in R["fermeture"].get("alertes_plugins", []):
+            alertes.append(a)
         if cfg["ancien_pack"] and cfg.get("croiser", True) and retirees:
-            R["croisements"] = croisements(cfg, retirees, cfg["packs_assets"], {cfg["nom_pack"], os.path.basename(norm(cfg["ancien_pack"]).rstrip("/"))})
+            with duree.etape("analyse : croisements avec les autres packs"):
+                R["croisements"] = croisements(cfg, retirees, cfg["packs_assets"], {cfg["nom_pack"], os.path.basename(norm(cfg["ancien_pack"]).rstrip("/"))})
     R["alertes"] = alertes
-    json.dump(R, open(dossier_travail + "/analyse.json", "w", encoding="utf-8"), indent=1, ensure_ascii=False)
+    with open(dossier_travail + "/analyse.json", "w", encoding="utf-8") as f:
+        json.dump(R, f, indent=1, ensure_ascii=False)
+    if lancer_ue:
+        import time
+        with open(dossier_travail + "/analyse_empreinte.json", "w", encoding="utf-8") as f:
+            json.dump({"empreinte": emp, "heure": time.strftime("%d/%m %H:%M"), "version": VERSION_ANALYSE}, f)
     return R
 
 
@@ -202,6 +324,9 @@ def resume(R):
             octets_lisibles(f["taille_source"]), octets_lisibles(int(f["taille_source"] * 1.05)), octets_lisibles(int(f["taille_source"] * 1.45))))
         if f["n_manquants"]:
             L.append("ALERTE %d paquets cités mais sans fichier source" % f["n_manquants"])
-    for a in R["alertes"][:15]:
+    plug = (f or {}).get("alertes_plugins", [])
+    for a in plug:                       # les alertes de plugins non fournis d'abord : elles cassent le pack
+        L.append("ALERTE " + a)
+    for a in [x for x in R["alertes"] if x not in plug][:15]:
         L.append("ALERTE " + a)
     return "\n".join(L)

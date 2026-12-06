@@ -56,7 +56,11 @@ def creer_copie_legere(uproject, dest, plugin_python=True, plugins_en_plus=()):
     dest = norm(os.path.abspath(dest))
     if os.path.exists(dest):
         raise SystemExit("la copie légère existe déjà : " + dest)
+    refuser_dossier_dangereux(dest, "copie légère")
     os.makedirs(dest)
+    # marqueur en premier : `nettoyer` ne supprime que ce que l'outil a créé
+    with open(dest + "/" + MARQUEUR_COPIE, "w", encoding="utf-8") as f:
+        f.write("copie légère écrite par economic-cook-tool ; peut être supprimée avec « nettoyer --copie-legere »\n")
     u = json.load(open(uproject, encoding="utf-8-sig"))
     if plugin_python:
         if not any(p.get("Name") == "PythonScriptPlugin" for p in u.get("Plugins", [])):
@@ -64,11 +68,13 @@ def creer_copie_legere(uproject, dest, plugin_python=True, plugins_en_plus=()):
     if plugins_en_plus:
         u["AdditionalPluginDirectories"] = list(u.get("AdditionalPluginDirectories", [])) + list(plugins_en_plus)
     nom = os.path.basename(uproject)
-    json.dump(u, open(dest + "/" + nom, "w", encoding="utf-8"), indent=1)
     shutil.copytree(src + "/Config", dest + "/Config")
     for d in ("Content", "Plugins", "DerivedDataCache", "Platforms", "Shaders", "Build"):
         if os.path.isdir(src + "/" + d):
             _junction(dest + "/" + d, src + "/" + d)
+    # le .uproject est écrit EN DERNIER : sa présence prouve que la copie est complète (une copie interrompue est refaite)
+    with open(dest + "/" + nom, "w", encoding="utf-8") as f:
+        json.dump(u, f, indent=1)
     return dest + "/" + nom
 
 
@@ -99,15 +105,45 @@ def _retirer_liens(dossier):
     return n
 
 
-def supprimer_copie_legere(dest):
+MARQUEUR_COPIE = ".eco_cook_copie"
+MARQUEUR_TRAVAIL = ".eco_cook_travail"
+
+
+def _meme(a, b):
+    return os.path.normcase(os.path.abspath(a)).rstrip("\\/") == os.path.normcase(os.path.abspath(b)).rstrip("\\/")
+
+
+def _ancetre_ou_egal(a, b):
+    """Vrai si le dossier `a` est `b` ou contient `b`."""
+    a = os.path.normcase(os.path.abspath(a)).rstrip("\\/")
+    b = os.path.normcase(os.path.abspath(b)).rstrip("\\/")
+    return b == a or b.startswith(a + os.sep)
+
+
+def refuser_dossier_dangereux(dossier, nom="dossier", protege=()):
+    """Refuse (SystemExit) une racine de disque, ou un dossier qui est / contient l'un des chemins `protege`
+    (dossier du projet, .uproject, sortie...). `protege` : [(libellé, chemin)]."""
+    d = os.path.abspath(dossier)
+    if os.path.dirname(d) == d:
+        raise SystemExit("refus : %s « %s » est la racine d'un disque" % (nom, dossier))
+    for lib, p in protege:
+        if p and _ancetre_ou_egal(d, p):
+            raise SystemExit("refus : %s « %s » est (ou contient) %s « %s »" % (nom, dossier, lib, p))
+
+
+def supprimer_copie_legere(dest, marqueur=None):
     """Supprime une copie légère SANS jamais suivre une jonction : liens retirés d'abord, puis contrôle qu'il n'en reste aucun,
-    puis suppression du reste (fichiers en lecture seule compris). Renvoie les octets libérés (hors cibles des liens)."""
+    puis suppression du reste (fichiers en lecture seule compris). Renvoie les octets libérés (hors cibles des liens).
+    `marqueur` : nom d'un fichier qui doit exister dans `dest` (écrit à la création) ; sinon refus."""
     import stat
     dest = os.path.abspath(dest)
     if not os.path.isdir(dest):
         return 0
+    refuser_dossier_dangereux(dest, "dossier à supprimer")
     if _est_lien(dest):
         raise SystemExit("refus : %s est lui-même un lien" % dest)
+    if marqueur and not os.path.isfile(os.path.join(dest, marqueur)):
+        raise SystemExit("refus : %s n'a pas été créé par cet outil (pas de fichier %s) ; rien n'a été supprimé" % (dest, marqueur))
     _retirer_liens(dest)
     restants = [os.path.join(r, n) for r, ds, fs in os.walk(dest, followlinks=False) for n in ds + fs if _est_lien(os.path.join(r, n))]
     if restants:

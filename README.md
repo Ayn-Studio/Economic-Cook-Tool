@@ -96,7 +96,7 @@ Tout ce que fait la fenêtre se fait aussi en ligne de commande, pratique pour u
 
 ```
 python outils/cuisson_map.py analyser --config cfg.json
-python outils/cuisson_map.py cuire    --config cfg.json [--verifier verifier_pack.exe] [--garder]
+python outils/cuisson_map.py cuire    --config cfg.json [--verifier verifier_pack.exe] [--garder] [--reanalyser]
 python outils/cuisson_map.py lua      --config cfg.json     # relevé des clés du Lua seulement, sans Unreal
 python outils/cuisson_map.py nettoyer --travail <dossier>   # supprime les cuissons intermédiaires
 ```
@@ -149,6 +149,23 @@ Le vérificateur ne lit que les références dures : pour une certitude complèt
   mêmes fichiers plantent.
 - **Ton projet n'est pas modifié.** L'outil peut cuire dans une « copie légère » (liens vers ton `Content`) ; il retire toujours les liens avant
   de supprimer la copie, pour ne jamais toucher au projet d'origine.
+- **Un échec ne casse jamais ton pack précédent.** Le nouveau pack est assemblé dans `<nom>.tmp_eco`, contrôlé (shaders, clés), et seulement
+  alors mis en place : l'ancien pack de sortie devient `<nom>.precedent` (un seul est gardé, supprime-le quand tu n'en as plus besoin). Si
+  quelque chose échoue ou si tu fais Ctrl+C, le dossier temporaire est effacé et le pack précédent reste tel quel.
+- **`nettoyer` ne supprime que ce que l'outil a créé.** Le dossier de travail porte un fichier `.eco_cook_travail`, la copie légère un fichier
+  `.eco_cook_copie` ; sans eux, `nettoyer` refuse. Il refuse aussi une racine de disque, et un dossier de travail qui est (ou contient) ton
+  projet, le `.uproject`, la sortie ou l'ancien pack.
+- **Plugin du moteur oublié ?** Si une référence dure vise un plugin du moteur (`/Water`, `/Landmass`, `/Niagara`…) que ni « Plugins du moteur »,
+  ni un pack prérequis ne fournit, l'analyse affiche une ALERTE (« 54 paquets durs de /Water ne seront dans aucun pack : ajouter Water aux
+  plugins du moteur ? »), dans la console, le journal de la fenêtre et le rapport. Ne livre pas le pack avant de l'avoir réglée.
+- **Prends un SSD.** Dossier de travail et sortie sur un SSD (NVMe de préférence) : la cuisson et l'assemblage sont bien plus rapides. Sur un
+  disque rotatif, l'outil te prévient (sans bloquer). Par défaut la fenêtre travaille dans `Saved/EconomicCook` du projet.
+- **Assemblage rapide.** Les fichiers cuits sont reliés au pack par des liens durs (pas de copie, pas de place en plus) ; si le travail et la
+  sortie sont sur deux volumes, l'outil copie. Supprimer le dossier de travail ne touche jamais au pack.
+- **Pas d'analyse en double.** « Cuire » reprend l'analyse de la même config si les cartes et les racines n'ont pas changé depuis ;
+  `--reanalyser` force une analyse neuve.
+- **Durée de chaque étape.** Le journal et le rapport donnent le temps de l'analyse, de chaque lot de cuisson, de l'assemblage (copie,
+  shaders, clés), du vérificateur et du rapport.
 - **L'estimation est prudente vers le bas.** Le pack cuit pèse en général de 1,05 à 1,45 fois l'estimation de l'analyse ; la fenêtre affiche cette fourchette.
 
 ## Limites connues

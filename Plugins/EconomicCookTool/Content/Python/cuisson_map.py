@@ -16,7 +16,7 @@ import time
 ICI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ICI)
 
-from eco_cook import analyse, assemblage, config, cuisson, rapport, ue  # noqa: E402
+from eco_cook import analyse, assemblage, config, cuisson, disque, duree, rapport, ue  # noqa: E402
 from eco_cook.chemins import Montages, norm  # noqa: E402
 
 
@@ -43,6 +43,7 @@ def parser():
     p.add_argument("--sans-ddc-materiaux", action="store_true", default=None)
     p.add_argument("--verifier", help="exe du vérificateur d'imports (verifier_pack.exe) lancé sur le pack écrit")
     p.add_argument("--tolerer", help="racines tolérées par le vérificateur, séparées par des virgules (ex. /Game/ThirdPerson,/Game/Input) ; transmis à --verifier")
+    p.add_argument("--reanalyser", action="store_true", help="avec « cuire » : refaire l'analyse même si une analyse fraîche existe dans le dossier de travail")
     p.add_argument("--garder", action="store_true", help="ne pas supprimer cuissons et copie légère à la fin")
     return p
 
@@ -82,12 +83,33 @@ def verrouiller(travail):
     atexit.register(lambda: os.path.exists(f) and os.remove(f))
 
 
+_SIGNES_TRAVAIL = ("analyse.json", "analyse_entree.json", "cuisson.json", "assemblage.json", ".verrou")
+
+
+def _ressemble_a_un_travail(d):
+    """Dossier non vide sans marqueur : créé par une version antérieure de l'outil (cuit_lotN, analyse.json...) ?"""
+    return any(n.startswith("cuit_lot") or n in _SIGNES_TRAVAIL for n in os.listdir(d))
+
+
 def preparer(cfg, a):
     cfg = config.completer(cfg)
     if not cfg["travail"]:
         raise SystemExit("--travail requis (dossier sur un disque avec de la place, ex. D:\\cuisson)")
     cfg["travail"] = norm(os.path.abspath(cfg["travail"]))
+    protege = [("le dossier du projet", os.path.dirname(cfg["uproject"])), ("le .uproject", cfg["uproject"]),
+               ("le dossier de sortie", cfg["sortie"] and os.path.abspath(cfg["sortie"])),
+               ("l'ancien pack", cfg["ancien_pack"] and os.path.abspath(cfg["ancien_pack"]))]
+    ue.refuser_dossier_dangereux(cfg["travail"], "dossier de travail", protege)
+    if cfg["copie_legere"]:
+        ue.refuser_dossier_dangereux(os.path.abspath(cfg["copie_legere"]), "copie légère", protege)
+    marq = cfg["travail"] + "/" + ue.MARQUEUR_TRAVAIL
+    if os.path.isdir(cfg["travail"]) and os.listdir(cfg["travail"]) and not os.path.isfile(marq) and not _ressemble_a_un_travail(cfg["travail"]):
+        raise SystemExit("refus : le dossier de travail %s n'est pas vide et n'a pas été créé par cet outil (pas de %s) : donner un dossier neuf"
+                         % (cfg["travail"], ue.MARQUEUR_TRAVAIL))
     os.makedirs(cfg["travail"], exist_ok=True)
+    if not os.path.isfile(marq):
+        with open(marq, "w", encoding="utf-8") as f:
+            f.write("dossier de travail écrit par economic-cook-tool ; peut être supprimé avec « nettoyer --travail »\n")
     verrouiller(cfg["travail"])
     return cfg
 
@@ -95,8 +117,11 @@ def preparer(cfg, a):
 def projet_de_travail(cfg):
     if cfg["copie_legere"]:
         d = norm(os.path.abspath(cfg["copie_legere"]))
-        if os.path.exists(d + "/" + os.path.basename(cfg["uproject"])):
+        if os.path.exists(d + "/" + os.path.basename(cfg["uproject"])):     # le .uproject est écrit en dernier : copie complète
             return d + "/" + os.path.basename(cfg["uproject"])
+        if os.path.isdir(d) and os.path.isfile(d + "/" + ue.MARQUEUR_COPIE):
+            print("copie légère incomplète (création interrompue) : refaite", flush=True)
+            ue.supprimer_copie_legere(d, ue.MARQUEUR_COPIE)
         print("copie légère :", d, flush=True)
         return ue.creer_copie_legere(cfg["uproject"], d)
     return cfg["uproject"]
@@ -107,8 +132,9 @@ def main():
     a = parser().parse_args()
     if a.action == "nettoyer":
         # jamais de rmtree à travers une jonction : ue.supprimer_copie_legere retire les liens d'abord et refuse s'il en reste
-        lib = ue.supprimer_copie_legere(a.copie_legere) if a.copie_legere else 0
-        n = ue.supprimer_copie_legere(a.travail) if a.travail else 0
+        # et seulement un dossier que l'outil a créé (marqueur écrit à la création), jamais une racine de disque
+        lib = ue.supprimer_copie_legere(a.copie_legere, ue.MARQUEUR_COPIE) if a.copie_legere else 0
+        n = ue.supprimer_copie_legere(a.travail, ue.MARQUEUR_TRAVAIL) if a.travail else 0
         print("supprimé : copie %d o, travail %d o" % (lib, n))
         return
     cfg = fusion(a)
@@ -123,10 +149,16 @@ def main():
                           "lua": {k: v for k, v in (r["lua"] or {}).items() if k not in ("resolues", "concat")}}, indent=1, ensure_ascii=False))
         return
     cfg = preparer(cfg, a)
+    duree.reinitialiser()
+    alertes_disque = disque.avertissements({"travail": cfg["travail"], "sortie": cfg["sortie"]} if a.action == "cuire" else {"travail": cfg["travail"]})
+    for t in alertes_disque:
+        print("ATTENTION", t, flush=True)
     proj = projet_de_travail(cfg)
     mnt = Montages(proj, cfg["moteur"] or None, cfg["dossiers_plugins_en_plus"])
     mnt.nom_projet = os.path.splitext(os.path.basename(cfg["uproject"]))[0]
-    R = analyse.analyser(cfg, cfg["travail"], proj)
+    with duree.etape("analyse"):
+        R = analyse.analyser(cfg, cfg["travail"], proj, reutiliser=(a.action == "cuire" and not a.reanalyser))
+    R["alertes"] = list(R.get("alertes", [])) + alertes_disque
     print(analyse.resume(R), flush=True)
     if a.action == "analyser":
         return
@@ -137,16 +169,23 @@ def main():
     if a.verifier:
         import subprocess
         cmd = [a.verifier, As["pack"]] + (["--packs", cfg["packs_assets"][0]] if cfg["packs_assets"] else []) + (["--tolerer", a.tolerer] if a.tolerer else [])
-        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        with duree.etape("vérificateur d'imports"):
+            r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
         As["verification_imports"] = {"code": r.returncode, "sortie": (r.stdout + r.stderr)[-1500:]}
         if r.returncode != 0:
             As["alertes"].append("vérificateur d'imports : code %d (imports manquants), voir le rapport" % r.returncode)
+    t_rap = time.time()
     rap, base = rapport.ecrire(cfg, R, cu, As, time.time() - t0, cfg["sortie"])
+    d_rap = time.time() - t_rap
+    print("  [durée] rapport : %s" % duree.lisible(d_rap), flush=True)
     print("pack :", As["pack"], "%d fichiers, %d octets" % (As["pack_fichiers"], As["pack_octets"]))
+    if As.get("pack_precedent"):
+        print("pack précédent gardé :", As["pack_precedent"])
     print("rapport :", base + ".md", "| alertes :", len(rap["alertes"]))
     for al in rap["alertes"]:
         if "concaténation" not in al:
             print("ALERTE", al)
+    print("durée totale : %s" % duree.lisible(time.time() - t0), flush=True)
     if not a.garder:
         print("(les cuissons intermédiaires restent dans %s ; supprimer avec : cuisson_map.py nettoyer --travail ...)" % cfg["travail"])
 

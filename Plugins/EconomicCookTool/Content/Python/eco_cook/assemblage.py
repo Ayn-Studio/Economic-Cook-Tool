@@ -1,18 +1,50 @@
-"""Assemblage du NOUVEAU pack nanos à partir des dossiers cuits : ne garde que les dossiers du pack, Assets.toml Forge, garde-fou shaders."""
+"""Assemblage du NOUVEAU pack nanos à partir des dossiers cuits : ne garde que les dossiers du pack, Assets.toml Forge, garde-fou shaders.
+
+Atomique : tout est écrit dans `<pack>.tmp_eco` ; l'ancien pack n'est touché qu'après TOUS les contrôles (il devient alors `<pack>.precedent`,
+un seul gardé). Un échec ou Ctrl+C laisse l'ancien pack intact et supprime le dossier temporaire."""
 import json
 import os
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 
-from . import config, toml_assets, ue
+from . import config, duree, toml_assets, ue
 from .chemins import EXT_CUIT, Montages, lire_taille_cuite, norm, octets_lisibles
 
 MARQUEUR = ".eco_cook_map"
+SUFFIXE_TMP = ".tmp_eco"
+SUFFIXE_PRECEDENT = ".precedent"
+_BLOC = 4 << 20
 
 
 def dx(p):
+    """Nombre d'occurrences DXBC/DXIL du fichier (conservé pour les tests et les outils)."""
     with open(p, "rb") as f:
         b = f.read()
     return b.count(b"DXBC") + b.count(b"DXIL")
+
+
+def a_dx(p):
+    """Vrai dès qu'un DXBC/DXIL est trouvé : lecture par blocs, arrêt au premier (recouvrement de 3 octets entre blocs)."""
+    queue = b""
+    with open(p, "rb") as f:
+        while True:
+            b = f.read(_BLOC)
+            if not b:
+                return False
+            b = queue + b
+            if b"DXBC" in b or b"DXIL" in b:
+                return True
+            queue = b[-3:]
+
+
+def a_dx_liste(chemins, taches=None):
+    """{chemin: bool} calculé en parallèle (la lecture de fichiers relâche le GIL)."""
+    chemins = list(chemins)
+    if not chemins:
+        return {}
+    n = taches or min(16, max(4, (os.cpu_count() or 4)))
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        return dict(zip(chemins, ex.map(a_dx, chemins)))
 
 
 def _arbre(d):
@@ -40,84 +72,155 @@ def _sources_pack(cfg, mnt, dossier_cuit_lot):
     return L
 
 
+def _lier_ou_copier(src, dst, stats):
+    """Lien dur (instantané, 0 octet de plus) ; copie si autre volume ou erreur. Les deux noms sont indépendants : supprimer l'un laisse l'autre."""
+    try:
+        os.link(src, dst)
+        stats["liens"] += 1
+    except OSError:
+        shutil.copy2(src, dst)
+        stats["copies"] += 1
+
+
+def _supprimer_dossier(d):
+    def _ro(fonction, chemin, _i):
+        import stat
+        os.chmod(chemin, stat.S_IWRITE)
+        fonction(chemin)
+    if not os.path.exists(d):
+        return
+    import sys
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(d, onexc=lambda f, p, e: _ro(f, p, e))
+    else:
+        shutil.rmtree(d, onerror=_ro)
+
+
 def assembler(cfg, mnt, cuisson, analyse, dossier_travail):
-    """-> rapport dict. Écrit sortie/<nom_pack>/ (jamais l'ancien pack)."""
+    """-> rapport dict. Écrit sortie/<nom_pack>/ (jamais l'ancien pack) ; l'ancien pack n'est remplacé qu'à la toute fin."""
     sortie = norm(os.path.abspath(cfg["sortie"]))
     pack = sortie + "/" + cfg["nom_pack"]
+    tmp = pack + SUFFIXE_TMP
+    precedent = pack + SUFFIXE_PRECEDENT
     if cfg["ancien_pack"] and os.path.realpath(pack).lower() == os.path.realpath(cfg["ancien_pack"]).lower():
         raise SystemExit("refus : le nouveau pack serait écrit PAR-DESSUS l'ancien (%s)" % pack)
-    if os.path.exists(pack):
-        if not os.path.exists(pack + "/" + MARQUEUR):
-            raise SystemExit("refus : %s existe et n'a pas été créé par cet outil (pas de %s)" % (pack, MARQUEUR))
-        shutil.rmtree(pack)
-    os.makedirs(pack)
+    if os.path.exists(pack) and not os.path.exists(pack + "/" + MARQUEUR):
+        raise SystemExit("refus : %s existe et n'a pas été créé par cet outil (pas de %s)" % (pack, MARQUEUR))
+    if os.path.exists(precedent) and not os.path.exists(precedent + "/" + MARQUEUR):
+        raise SystemExit("refus : %s existe et n'a pas été créé par cet outil (pas de %s)" % (precedent, MARQUEUR))
+    if os.path.exists(tmp):
+        if not os.path.exists(tmp + "/" + MARQUEUR):
+            raise SystemExit("refus : %s existe et n'a pas été créé par cet outil (pas de %s)" % (tmp, MARQUEUR))
+        _supprimer_dossier(tmp)          # reste d'un assemblage interrompu
+    os.makedirs(tmp)
+    with open(tmp + "/" + MARQUEUR, "w", encoding="utf-8") as f:   # marqueur en premier
+        f.write("pack écrit par economic-cook-tool ; peut être régénéré\n")
+    try:
+        with duree.etape("assemblage"):
+            R = _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, tmp, pack)
+        # --- tous les contrôles sont passés : on bascule (ancien -> .precedent, tmp -> pack)
+        a_restaurer = False
+        if os.path.exists(pack):
+            _supprimer_dossier(precedent)
+            os.replace(pack, precedent)
+            a_restaurer = True
+        try:
+            os.replace(tmp, pack)
+        except BaseException:
+            if a_restaurer and not os.path.exists(pack):
+                os.replace(precedent, pack)
+            raise
+        R["pack"] = pack
+        R["pack_precedent"] = precedent if a_restaurer else None
+    except BaseException:
+        _supprimer_dossier(tmp)          # y compris Ctrl+C : l'ancien pack n'a pas bougé
+        raise
+    with duree.etape("assemblage : taille du pack", afficher=False):
+        arbre = _arbre(pack)
+        R["pack_octets"] = sum(os.path.getsize(p) for p in arbre.values())
+        R["pack_fichiers"] = len(arbre)
+    with open(dossier_travail + "/assemblage.json", "w", encoding="utf-8") as f:
+        json.dump(R, f, indent=1, ensure_ascii=False)
+    return R
+
+
+def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_final):
+    """Écrit tout le pack dans `pack` (le dossier temporaire) et fait les contrôles. `pack_final` : nom définitif (messages)."""
     R = {"erreurs": [], "alertes": [], "fichiers": 0, "octets": 0}
 
-    # ---- 1. copie des fichiers cuits des dossiers du pack (premier lot qui a le fichier ; doublons comparés par taille)
+    # ---- 1. fichiers cuits des dossiers du pack (premier lot qui a le fichier ; doublons comparés par taille) : liens durs
+    stats = {"liens": 0, "copies": 0}
     vus = {}
     hors = {}
-    for lot in cuisson["lots"]:
-        for src, pref, libelle in _sources_pack(cfg, mnt, lot["sortie"]):
-            if not src or not os.path.isdir(src):
-                if libelle in cfg["moteur_inclus"]:
-                    R["alertes"].append("plugin moteur %s : rien de cuit dans le lot %d" % (libelle, lot["lot"]))
-                continue
-            for rel, p in _arbre(src).items():
-                if not rel.endswith(EXT_CUIT):
+    with duree.etape("assemblage : fichiers cuits (liens durs)"):
+        for lot in cuisson["lots"]:
+            for src, pref, libelle in _sources_pack(cfg, mnt, lot["sortie"]):
+                if not src or not os.path.isdir(src):
+                    if libelle in cfg["moteur_inclus"]:
+                        R["alertes"].append("plugin moteur %s : rien de cuit dans le lot %d" % (libelle, lot["lot"]))
                     continue
-                dst = pref + "/" + rel
-                t = os.path.getsize(p)
-                if dst in vus:
-                    if vus[dst] != t:
-                        R["alertes"].append("fichier cuit différent entre deux lots : " + dst)
+                for rel, p in _arbre(src).items():
+                    if not rel.endswith(EXT_CUIT):
+                        continue
+                    dst = pref + "/" + rel
+                    t = os.path.getsize(p)
+                    if dst in vus:
+                        if vus[dst] != t:
+                            R["alertes"].append("fichier cuit différent entre deux lots : " + dst)
+                        continue
+                    vus[dst] = t
+                    q = pack + "/" + dst
+                    os.makedirs(os.path.dirname(q), exist_ok=True)
+                    _lier_ou_copier(p, q, stats)
+            # ce que le cooker a produit hors des dossiers du pack (information)
+            gardes = {os.path.normcase(s[0]) for s in _sources_pack(cfg, mnt, lot["sortie"]) if s[0]}
+            for r, ds, fs in os.walk(lot["sortie"]):
+                if os.path.normcase(norm(r)) in gardes:
+                    ds[:] = []
                     continue
-                vus[dst] = t
-                q = pack + "/" + dst
-                os.makedirs(os.path.dirname(q), exist_ok=True)
-                shutil.copy2(p, q)
-        # ce que le cooker a produit hors des dossiers du pack (information)
-        base = lot["dossier_projet"]
-        gardes = {os.path.normcase(s[0]) for s in _sources_pack(cfg, mnt, lot["sortie"]) if s[0]}
-        for r, ds, fs in os.walk(lot["sortie"]):
-            if os.path.normcase(norm(r)) in gardes:
-                ds[:] = []
-                continue
-            for f in fs:
-                if f.endswith(EXT_CUIT):
-                    k = "/".join(norm(os.path.relpath(r, lot["sortie"])).split("/")[:5])
-                    hors[k] = hors.get(k, 0) + os.path.getsize(os.path.join(r, f))
+                for f in fs:
+                    if f.endswith(EXT_CUIT):
+                        k = "/".join(norm(os.path.relpath(r, lot["sortie"])).split("/")[:5])
+                        hors[k] = hors.get(k, 0) + os.path.getsize(os.path.join(r, f))
     R["fichiers"] = len(vus)
     R["octets"] = sum(vus.values())
+    R["liens_durs"] = stats["liens"]
+    R["copies"] = stats["copies"]
     R["cuit_hors_pack"] = dict(sorted(hors.items(), key=lambda kv: -kv[1])[:20])
+    print("  assemblage : %d fichiers (%d liens durs, %d copies)" % (len(vus), stats["liens"], stats["copies"]), flush=True)
 
     # ---- 2. garde-fou shaders
-    archives = [r for lot in cuisson["lots"] for r in _arbre(lot["sortie"]) if r.endswith(".ushaderbytecode")]
-    R["archives_shader"] = archives
-    if archives:
-        raise SystemExit("garde-fou : %d fichier(s) .ushaderbytecode séparés (bShareMaterialShaderCode ?) : %s" % (len(archives), archives[:3]))
-    nouveaux = {k: pack + "/" + k for k in vus if k.endswith(".uexp")}
-    avec_dx = sum(1 for p in nouveaux.values() if dx(p) > 0)
-    sans = []
-    comparés = 0
-    if cfg["ancien_pack"]:
-        for k, p in nouveaux.items():
-            o = cfg["ancien_pack"] + "/" + k
-            if os.path.exists(o):
-                if dx(o) > 0:
+    with duree.etape("assemblage : contrôle des shaders"):
+        archives = [r for lot in cuisson["lots"] for r in _arbre(lot["sortie"]) if r.endswith(".ushaderbytecode")]
+        R["archives_shader"] = archives
+        if archives:
+            raise SystemExit("garde-fou : %d fichier(s) .ushaderbytecode séparés (bShareMaterialShaderCode ?) : %s" % (len(archives), archives[:3]))
+        nouveaux = {k: pack + "/" + k for k in vus if k.endswith(".uexp")}
+        dx_nouv = a_dx_liste(nouveaux.values())
+        avec_dx = sum(1 for v in dx_nouv.values() if v)
+        sans = []
+        comparés = 0
+        if cfg["ancien_pack"]:
+            anciens = {k: cfg["ancien_pack"] + "/" + k for k in nouveaux if os.path.exists(cfg["ancien_pack"] + "/" + k)}
+            dx_anc = a_dx_liste(anciens.values())
+            for k, o in anciens.items():
+                if dx_anc[o]:
                     comparés += 1
-                    if dx(p) == 0:
+                    if not dx_nouv[nouveaux[k]]:
                         sans.append(k)
-        R["shaders"] = {"uexp": len(nouveaux), "uexp_avec_shaders": avec_dx, "compares_a_l_ancien_pack": comparés, "perdus": len(sans)}
-        if sans:
-            raise SystemExit("garde-fou shaders : %d matériaux cuits SANS code de shader alors que l'ancien pack en avait (ex. %s)" % (len(sans), sans[:3]))
-        if comparés == 0 and avec_dx == 0 and len(nouveaux) > 0:
-            R["alertes"].append("aucun matériau avec code de shader trouvé : contrôle sans valeur, vérifier la cuisson")
-    else:
-        R["shaders"] = {"uexp": len(nouveaux), "uexp_avec_shaders": avec_dx, "compares_a_l_ancien_pack": 0, "perdus": None}
-        if avec_dx == 0 and len(nouveaux) > 0:
-            raise SystemExit("garde-fou shaders : aucun fichier cuit ne porte de code de shader (DXBC/DXIL) : matériaux gris à prévoir")
+            R["shaders"] = {"uexp": len(nouveaux), "uexp_avec_shaders": avec_dx, "compares_a_l_ancien_pack": comparés, "perdus": len(sans)}
+            if sans:
+                raise SystemExit("garde-fou shaders : %d matériaux cuits SANS code de shader alors que l'ancien pack en avait (ex. %s)" % (len(sans), sans[:3]))
+            if comparés == 0 and avec_dx == 0 and len(nouveaux) > 0:
+                R["alertes"].append("aucun matériau avec code de shader trouvé : contrôle sans valeur, vérifier la cuisson")
+        else:
+            R["shaders"] = {"uexp": len(nouveaux), "uexp_avec_shaders": avec_dx, "compares_a_l_ancien_pack": 0, "perdus": None}
+            if avec_dx == 0 and len(nouveaux) > 0:
+                raise SystemExit("garde-fou shaders : aucun fichier cuit ne porte de code de shader (DXBC/DXIL) : matériaux gris à prévoir")
 
     # ---- 3. Assets.toml
+    t_toml = duree.etape("assemblage : Assets.toml et clés")
+    t_toml.__enter__()
     entrees = {s: [] for s in toml_assets.SECTIONS}
     rapport_cles = {"gardees": 0, "retirees": [], "ajoutees_lua": 0, "ajoutees_cartes": 0, "doublons": []}
     existe_pack = {k.rsplit(".", 1)[0].lower() for k in vus if k.endswith((".uasset", ".umap"))}
@@ -138,8 +241,6 @@ def assembler(cfg, mnt, cuisson, analyse, dossier_travail):
                 rapport_cles["gardees"] += 1
             else:
                 rapport_cles["retirees"].append("%s::%s -> %s" % (cfg["nom_pack"], cle, chemin))
-    for r in (analyse.get("lua") or {}).get("resolues", []):
-        pass  # les clés Lua déjà dans l'ancien pack sont déjà gardées ; sans ancien pack, voir plus bas
     if not cfg["ancien_pack"]:
         packs = toml_assets.inventaire_packs(cfg["packs_assets"]) if cfg["packs_assets"] else {}
         for r in (analyse.get("lua") or {}).get("resolues", []):
@@ -175,7 +276,6 @@ def assembler(cfg, mnt, cuisson, analyse, dossier_travail):
     toml_assets.ecrire(pack + "/Assets.toml",
                        {"title": cfg["titre_pack"] or cfg["nom_pack"], "author": cfg["auteur_pack"] or "economic-cook-tool", "version": version},
                        cfg["prerequis"], dossiers_toml, ue.version_moteur(mnt), cfg["plugin"], entrees)
-    open(pack + "/" + MARQUEUR, "w").write("pack écrit par economic-cook-tool ; peut être régénéré\n")
 
     # ---- 4. contrôle des clés (fichier présent) sur le toml écrit
     nouveau = toml_assets.lire(pack + "/Assets.toml")
@@ -189,8 +289,5 @@ def assembler(cfg, mnt, cuisson, analyse, dossier_travail):
         R["prerequis_introuvables"] = introuvables
         for r in introuvables:
             R["alertes"].append("prérequis « %s » introuvable dans les dossiers Assets donnés (le pack le demandera au chargement)" % r)
-    R["pack"] = pack
-    R["pack_octets"] = sum(os.path.getsize(p) for p in _arbre(pack).values())
-    R["pack_fichiers"] = len(_arbre(pack))
-    json.dump(R, open(dossier_travail + "/assemblage.json", "w", encoding="utf-8"), indent=1, ensure_ascii=False)
+    t_toml.__exit__(None, None, None)
     return R

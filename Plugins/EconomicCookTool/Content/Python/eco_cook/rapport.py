@@ -2,6 +2,7 @@
 import json
 import os
 
+from . import duree
 from .chemins import lire_taille_cuite, norm, octets_lisibles
 
 
@@ -45,6 +46,10 @@ def ecrire(cfg, analyse, cuisson, assemblage, duree_s, sortie):
     if cuisson.get("manquantes"):
         R["alertes"].append("%d racine(s) de la liste blanche/Lua demandée(s) mais NON cuites : %s" % (len(cuisson["manquantes"]), cuisson["manquantes"][:5]))
     R["cuisson_erreurs_total"] = sum(l["n_erreurs"] for l in cuisson["lots"])
+    R["durees"] = duree.toutes()
+    R["pack_precedent"] = assemblage.get("pack_precedent")
+    R["liens_durs"] = {"liens": assemblage.get("liens_durs"), "copies": assemblage.get("copies")}
+    R["plugins_non_fournis"] = f.get("plugins_non_fournis", {})
     base = norm(os.path.abspath(sortie)) + "/rapport_" + cfg["nom_pack"]
     json.dump(R, open(base + ".json", "w", encoding="utf-8"), indent=1, ensure_ascii=False)
 
@@ -85,6 +90,18 @@ def ecrire(cfg, analyse, cuisson, assemblage, duree_s, sortie):
         L.append("```")
         L.append(R["verification_imports"]["sortie"])
         L.append("```")
+    if R["durees"]:
+        L.append("## Durée de chaque étape")
+        for k, v in R["durees"].items():
+            L.append("- %s : %s" % (k, duree.lisible(v)))
+        L.append("- total (analyse + cuisson + assemblage, hors écriture de ce rapport) : %s" % duree.lisible(duree_s))
+        L.append("")
+    if R["pack_precedent"]:
+        L.append("## Ancien pack gardé : `%s` (un seul précédent est conservé ; supprimer à la main quand il ne sert plus)" % R["pack_precedent"])
+        L.append("")
+    if R["plugins_non_fournis"]:
+        L.append("## Montages hors pack atteints par des références dures (paquets durs) : %s" % R["plugins_non_fournis"])
+        L.append("")
     L.append("## Shaders : %s" % R["shaders"])
     L.append("## Cuisson : %s ; erreurs au journal : %d" % (R["cuisson"], R["cuisson_erreurs_total"]))
     L.append("")

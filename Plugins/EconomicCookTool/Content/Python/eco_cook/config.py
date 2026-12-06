@@ -25,7 +25,7 @@ DEFAUT = {
     "prerequis": None,            # assets_requirements ; None = repris de l'ancien pack
     "lot_max_caracteres": 11000,  # longueur cumulée des -PACKAGE d'un lot (limite ~16 000 de la ligne de commande)
     "sans_ddc_materiaux": False,  # -nomaterialtranslationddc (après un renommage de masse)
-    "threads_shaders_inutilises": 12,
+    "threads_shaders_inutilises": 3,   # défaut du moteur ; 0 = ne pas toucher au réglage (12 ralentissait : mesuré par OP1)
     "copie_legere": "",           # dossier d'une copie légère du projet (jonctions) où cuire ; vide = cuire dans le projet
     "dossiers_plugins_en_plus": [],
 }
