@@ -1,0 +1,7 @@
+Saved/
+Intermediate/
+Binaries/
+__pycache__/
+*.pyc
+bin/
+obj/

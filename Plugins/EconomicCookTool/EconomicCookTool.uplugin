@@ -1,0 +1,22 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.6.0",
+	"FriendlyName": "EconomicCookTool",
+	"Description": "Cuisson ciblee des maps pour nanos world : ne cuit que ce que les maps utilisent (+ liste blanche et assets cites par le Lua) et ecrit un nouveau pack.",
+	"Category": "Ayn Studio",
+	"CreatedBy": "Ayn Studio",
+	"CanContainContent": false,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "EconomicCookToolEditor",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
+		}
+	],
+	"Plugins": [
+		{ "Name": "PythonScriptPlugin", "Enabled": true }
+	]
+}
