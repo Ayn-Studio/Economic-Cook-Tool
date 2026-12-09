@@ -7,7 +7,7 @@ import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 
-from . import cles as cles_mod, config, duree, enligne, toml_assets, ue
+from . import cles as cles_mod, config, duree, enligne, repris, toml_assets, ue
 from .chemins import EXT_CUIT, Montages, lire_taille_cuite, norm, octets_lisibles
 
 import re
@@ -167,6 +167,57 @@ def assembler(cfg, mnt, cuisson, analyse, dossier_travail):
     return R
 
 
+def _bilan_repris(cfg, mnt, R, reference, entrees, existe_pack, analyse, dossier_travail):
+    """Complète R['cuits_repris'] (clés gardées, clés citées par le Lua sans clé, imports fournis ou manquants) ; échec explicite si un
+    import dur manque (le détail est écrit dans <travail>/cuits_repris.json avant l'arrêt)."""
+    C = R["cuits_repris"]
+    F = C.pop("_F")
+    plugin = cfg["plugin"]
+    mont = {m.lower() for m in repris.montages(cfg)}
+
+    def du_repris(chemin):
+        return repris.montage_de(toml_assets.chemin_vers_paquet(chemin, plugin), plugin) in mont
+    C["cles_gardees"] = sorted(c for c, (_s, _b, ch) in entrees.items() if du_repris(ch))
+    C["cles_reference_absentes"] = sorted(c for c, (_s, _b, ch) in reference.items() if du_repris(ch) and c not in entrees)
+    noms = {}
+    for q in repris.Sources(cfg).tous().values():
+        noms.setdefault(q[1].rsplit("/", 1)[-1].lower(), q[1])
+    # clé citée par le Lua pour ce pack, inconnue de la référence, dont l'asset est dans les sources repris : signalée (pas de clé inventée)
+    C["lua_sans_cle"] = []
+    for d in (analyse.get("lua") or {}).get("inconnues_detail", []) or []:
+        if d.get("pack") == cfg["nom_pack"] and d["cle"].lower() in noms and d["cle"] not in entrees:
+            C["lua_sans_cle"].append({"cle": d["cle"], "paquet": noms[d["cle"].lower()], "sources": d.get("sources", [])[:2]})
+            R["alertes"].append("cuits repris : le Lua cite %s::%s (%s) ; l'asset existe dans les cuits repris (%s) mais la référence n'a PAS de clé : "
+                                "non reprise ; ajouter la clé à l'Assets.toml de référence" % (
+                                    cfg["nom_pack"], d["cle"], ", ".join(d.get("sources", [])[:2]), noms[d["cle"].lower()]))
+    if not reference:
+        R["alertes"].append("cuits repris : pas d'Assets.toml de référence : seuls les paquets importés par le pack sont repris, sans clé")
+    for c in C["cles_reference_absentes"]:
+        R["alertes"].append("cuits repris : clé de référence %s -> %s : absente de tous les dossiers repris (clé retirée)" % (c, reference[c][2]))
+    I = repris.controler(cfg, mnt, existe_pack, F, config.inventaire(cfg))
+    C["imports"] = I
+    for x in C["illisibles"]:
+        R["alertes"].append("cuits repris : imports illisibles pour %s (%s) : à passer au vérificateur CUE4Parse" % (x["fichier"], x["erreur"]))
+    for m in I["souples_manquants"]:
+        R["alertes"].append("cuits repris : référence souple manquante %s (depuis %s : %s)" % (m["paquet"], m["importe_par"], m["raison"]))
+    if C["ignores"]:
+        R["alertes"].append("NOTE cuits repris : %d paquet(s) des dossiers sources hors de la fermeture des imports, non embarqués (ex. %s)" % (
+            len(C["ignores"]), C["ignores"][:3]))
+    durs = [m for m in C["manquants_dans_les_montages"] if not m["racine"] and m["genre"] == "dur"] + I["manquants"]
+    C["manquants"] = durs
+    n_manq = len({m["paquet"] for m in durs})
+    print("  cuits repris : %d clés gardées ; %d imports hors montage lus (%s) ; %d paquet(s) manquant(s)" % (
+        len(C["cles_gardees"]), I["imports"], ", ".join("%s %d" % kv for kv in sorted(I["fournis_par"].items(), key=lambda kv: -kv[1])), n_manq),
+        flush=True)
+    if durs:
+        with open(dossier_travail + "/cuits_repris.json", "w", encoding="utf-8") as f:
+            json.dump(C, f, indent=1, ensure_ascii=False, default=list)
+        raise SystemExit("cuits repris : %d import(s) dur(s) introuvable(s), le pack serait cassé (ancien pack intact) :\n%s\n(détail : %s/cuits_repris.json ; "
+                         "ajouter un dossier source qui les contient, ou les fournir par le pack ou un prérequis)" % (
+                             n_manq, "\n".join("  - %s  importé par %s : %s" % (m["paquet"], m["importe_par"], m["raison"]) for m in durs[:30]),
+                             dossier_travail))
+
+
 def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_final):
     """Écrit tout le pack dans `pack` (le dossier temporaire) et fait les contrôles. `pack_final` : nom définitif (messages)."""
     R = {"erreurs": [], "alertes": [], "fichiers": 0, "octets": 0}
@@ -210,8 +261,46 @@ def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_fina
                         hors[k] = hors.get(k, 0) + os.path.getsize(os.path.join(r, f))
                         if m and f.endswith((".uasset", ".umap")):
                             plugins_cuits[m.group(1)] = plugins_cuits.get(m.group(1), 0) + 1
-    R["fichiers"] = len(vus)
-    R["octets"] = sum(vus.values())
+    # ---- 1 bis. fichiers déjà cuits sans source (cuits_repris) : fermeture des imports à partir des clés et des paquets cuits qui les
+    # importent, reliée telle quelle sous son montage ; un fichier cuit par l'outil l'emporte
+    repris_vus = {}
+    if cfg.get("_cuits_repris"):
+        with duree.etape("assemblage : cuits repris (fermeture des imports, liens durs)"):
+            ref0 = toml_assets.lire(cfg["_toml_reference"])["entrees"] if cfg.get("_toml_reference") else {}
+            racines = repris.racines_cles(cfg, ref0, (analyse.get("lua") or {}).get("resolues", []))
+            n_cles = len(racines)
+            chemins = {repris.paquet_de(k, cfg["plugin"]): pack + "/" + k for k in vus if k.endswith((".uasset", ".umap"))}
+            imp_pack, ko_pack = repris.imports_vers_montages(cfg, chemins)
+            for x, importateur in sorted(imp_pack.items()):
+                racines.setdefault(x, "importé par %s (paquet cuit du pack)" % importateur)
+            F = repris.fermeture(cfg, racines)
+            conflits = []
+            for dst, p in sorted(F["fichiers"].items()):
+                if dst in vus:
+                    conflits.append(dst)
+                    continue
+                q = pack + "/" + dst
+                os.makedirs(os.path.dirname(q), exist_ok=True)
+                _lier_ou_copier(p, q, stats)
+                repris_vus[dst] = os.path.getsize(p)
+            if conflits:
+                R["alertes"].append("cuits repris : %d fichier(s) aussi produits par la cuisson : la version cuite l'emporte (ex. %s)" % (len(conflits), conflits[:3]))
+            par_source = {}
+            for pq, info in F["paquets"].items():
+                par_source[info["source"]] = par_source.get(info["source"], 0) + 1
+            R["cuits_repris"] = {
+                "sources": [dict(e, paquets_pris=par_source.get(e["dossier"], 0)) for e in F["par_entree"]],
+                "racines": {"cles": n_cles, "importes_par_le_pack": len(racines) - n_cles},
+                "paquets": len(F["paquets"]), "fichiers": len(repris_vus), "octets": sum(repris_vus.values()), "conflits": conflits,
+                "paquets_detail": F["paquets"], "ignores": F["ignores"], "masques": F["masques"],
+                "manquants_dans_les_montages": F["manquants"],
+                "illisibles": F["illisibles"] + [{"fichier": f, "erreur": e} for f, e in sorted(ko_pack.items())],
+                "_F": F}
+        print("  cuits repris : %d paquets (%d fichiers, %s) sous %s, depuis %s ; %d paquets des sources ignorés (hors fermeture)" % (
+            len(F["paquets"]), len(repris_vus), octets_lisibles(sum(repris_vus.values())), ", ".join(repris.montages(cfg)),
+            ", ".join("%s : %d" % (os.path.basename(k.rstrip("/")) or k, v) for k, v in par_source.items()), len(F["ignores"])), flush=True)
+    R["fichiers"] = len(vus) + len(repris_vus)
+    R["octets"] = sum(vus.values()) + sum(repris_vus.values())
     R["liens_durs"] = stats["liens"]
     R["copies"] = stats["copies"]
     R["cuit_hors_pack"] = dict(sorted(hors.items(), key=lambda kv: -kv[1])[:20])
@@ -273,7 +362,11 @@ def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_fina
     # ---- 3. Assets.toml
     t_toml = duree.etape("assemblage : Assets.toml et clés")
     t_toml.__enter__()
-    existe_pack = {k.rsplit(".", 1)[0].lower() for k in vus if k.endswith((".uasset", ".umap"))}
+    existe_pack = {k.rsplit(".", 1)[0].lower() for k in list(vus) + list(repris_vus) if k.endswith((".uasset", ".umap"))}
+    mont_repris = {m.lower() for m in repris.montages(cfg)}
+
+    def dans_pack_ou_repris(q):
+        return config.dans_pack(cfg, q) or (q.strip("/").split("/")[0 if cfg["plugin"] else 1].lower() in mont_repris)
 
     def cle_fichier(chemin):
         # `chemin` d'Assets.toml : plugin -> Plug/sous/Asset ; /Game -> Dossier/sous/Asset  => chemin relatif dans le pack, sans extension
@@ -294,10 +387,10 @@ def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_fina
     reference = toml_assets.lire(cfg["_toml_reference"])["entrees"] if cfg.get("_toml_reference") else {}
     lua_r = analyse.get("lua") or {}
     entrees, rapport_cles = cles_mod.planifier(
-        reference, cfg["plugin"], fichier_present, en_ligne=en_ligne, dans_pack=lambda q: config.dans_pack(cfg, q),
+        reference, cfg["plugin"], fichier_present, en_ligne=en_ligne, dans_pack=dans_pack_ou_repris,
         source_existe=lambda q: bool(mnt.fichier_source(q)), lua_resolues=[r for r in lua_r.get("resolues", []) if "chemin" in r],
         lua_neuves=lua_r.get("neuves", []), liste_blanche=analyse.get("liste_blanche", []), cartes=cfg["maps"],
-        classes=analyse.get("classes", {}))
+        classes=analyse.get("classes", {}), montages_repris=repris.montages(cfg))
     rapport_cles["reference_toml"] = cfg.get("_toml_reference", "")
     for c in rapport_cles["collisions"]:
         R["alertes"].append("COLLISION de clé : " + c)
@@ -305,6 +398,7 @@ def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_fina
         R["alertes"].append("section devinée : " + s)
     R["cles"] = rapport_cles
     dossiers_toml = list(cfg["dossiers_pack"]) + list(cfg["moteur_inclus"])
+    dossiers_toml += [m for m in repris.montages(cfg) if m.lower() not in {x.lower() for x in dossiers_toml}]
     if ref_en_ligne is not None and cfg.get("_toml_reference"):
         # superposition : les dossiers déjà montés en ligne le restent (sinon les fichiers gardés en ligne ne seraient plus montés)
         ref_dossiers = toml_assets.lire(cfg["_toml_reference"])["unreal_folders"]
@@ -331,6 +425,11 @@ def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_fina
         for r in introuvables:
             R["alertes"].append("prérequis « %s » introuvable dans les dossiers Assets donnés (le pack le demandera au chargement)" % r)
     t_toml.__exit__(None, None, None)
+
+    # ---- 4 bis. cuits repris : clés gardées, clés absentes de la référence, imports fournis ou manquants
+    if repris_vus:
+        with duree.etape("assemblage : imports des cuits repris"):
+            _bilan_repris(cfg, mnt, R, reference, nouveau["entrees"], existe_pack, analyse, dossier_travail)
 
     # ---- 5. superposition : liste minimale des fichiers à envoyer
     if ref_en_ligne is not None:

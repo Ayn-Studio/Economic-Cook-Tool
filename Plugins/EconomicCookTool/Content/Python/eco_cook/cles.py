@@ -50,7 +50,7 @@ def _valeur(chemin):
 
 
 def planifier(reference, plugin, present, en_ligne=None, dans_pack=None, source_existe=None, lua_resolues=(), lua_neuves=(),
-              liste_blanche=(), cartes=(), classes=None):
+              liste_blanche=(), cartes=(), classes=None, montages_repris=()):
     """Calcule les entrées de l'Assets.toml.
 
     reference     : {cle: (section, brut, chemin)} (toml_assets.lire(...)['entrees']) ou {}
@@ -61,6 +61,7 @@ def planifier(reference, plugin, present, en_ligne=None, dans_pack=None, source_
     lua_resolues  : [{'pack','cle','section','brut','chemin','paquet','sources','origine'}]
     lua_neuves    : [{'cle','paquet','sources'}]   (clé citée pour ce pack, inconnue des références, asset trouvé dans le projet)
     liste_blanche : [paquet]   cartes : [paquet]   classes : {paquet: classe}
+    montages_repris : montages des fichiers cuits repris sans source (raison de retrait propre)
     -> (entrees {section: [(cle, brut)]}, rapport)"""
     classes = classes or {}
     dans_pack = dans_pack or (lambda p: True)
@@ -82,6 +83,8 @@ def planifier(reference, plugin, present, en_ligne=None, dans_pack=None, source_
 
     def raison_absent(chemin):
         pq = toml_assets.chemin_vers_paquet(chemin, plugin)
+        if pq.strip("/").split("/")[0 if plugin else 1].lower() in {m.lower() for m in montages_repris}:
+            return "montage des cuits repris, fichier absent des dossiers repris"
         if not dans_pack(pq):
             return "hors des dossiers du pack"
         if source_existe and not source_existe(pq):

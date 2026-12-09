@@ -2,7 +2,7 @@
 import json
 import os
 
-from . import lua, toml_assets
+from . import lua, repris, toml_assets
 from .chemins import Montages, norm
 
 DEFAUT = {
@@ -32,6 +32,7 @@ DEFAUT = {
     "threads_shaders_inutilises": 3,   # défaut du moteur ; 0 = ne pas toucher au réglage (12 ralentissait : mesuré par OP1)
     "copie_legere": "",           # dossier d'une copie légère du projet (jonctions) où cuire ; vide = cuire dans le projet
     "dossiers_plugins_en_plus": [],
+    "cuits_repris": [],           # fichiers déjà cuits sans source, repris tels quels : [{"dossier", "montage", "inclure"}] (repris.py)
 }
 
 
@@ -116,6 +117,7 @@ def completer(cfg):
         raise SystemExit("nom_pack vide : donner --nom-pack")
     if not cfg["uproject"]:
         raise SystemExit("uproject manquant")
+    repris.normaliser(cfg)
     cfg["uproject"] = norm(os.path.abspath(cfg["uproject"]))
     return cfg
 
@@ -213,6 +215,12 @@ def racines_supplementaires(cfg, mnt, packs):
                 rac.setdefault(cand[0], "Lua (clé neuve) %s::%s" % (d["pack"], d["cle"]))
         for c in rel["concat"]:
             alertes.append("clé construite par concaténation, non résolue (à vérifier à la main) : %s:%d  %s  [%s]" % c)
+    if cfg.get("_cuits_repris"):
+        ref = toml_assets.lire(cfg["_toml_reference"])["entrees"] if cfg.get("_toml_reference") else {}
+        rr, ra = repris.racines_a_cuire(cfg, mnt, lambda q: dans_pack(cfg, q), ref, (res_lua or {}).get("resolues", []))
+        for q, raison in rr.items():
+            rac.setdefault(q, raison)
+        alertes += ra
     return {"paquets": rac, "lua": res_lua, "alertes": alertes, "liste_blanche": lb_paquets}
 
 

@@ -123,7 +123,7 @@ Exemple de `cfg.json` :
 ```
 
 Les options (`--map`, `--ajouter`, `--liste-blanche fichier.txt`, `--lua`, `--ancien-pack`, `--assets-toml-reference`, `--superposer`,
-`--en-ligne`, `--dossiers`, `--plugin`, `--moteur`…) écrasent le fichier. Une liste blanche en fichier texte contient un paquet ou un dossier par ligne, `#` pour un commentaire. Le moteur est trouvé tout
+`--en-ligne`, `--cuits-repris DOSSIER=MONTAGE`, `--dossiers`, `--plugin`, `--moteur`…) écrasent le fichier. Une liste blanche en fichier texte contient un paquet ou un dossier par ligne, `#` pour un commentaire. Le moteur est trouvé tout
 seul (variable `UE_ROOT`, installations de l'Epic Games Launcher, puis emplacements habituels) ; `--moteur` le force.
 
 ## Les clés de l'Assets.toml
@@ -180,6 +180,32 @@ liste à envoyer. Mesuré sur une map de 3 700 paquets cuite deux fois sans rien
 `assembler` refait l'assemblage (pack, `Assets.toml`, superposition, rapport) à partir de la dernière cuisson du dossier de travail, sans
 relancer Unreal : pratique pour essayer une autre référence ou le mode superposition.
 
+## Reprendre des fichiers déjà cuits sans source (`cuits_repris`)
+
+Il arrive qu'un montage du pack n'existe plus qu'en version cuite (quelqu'un l'a cuit ailleurs, la source est perdue) alors que le jeu utilise
+ses clés : l'outil ne peut pas le recuire, et en pack complet ses clés seraient retirées. `cuits_repris` le reprend tel quel :
+
+```json
+"cuits_repris": [
+  {"dossier": "D:/copie_du_pack_en_ligne/MonMontage", "montage": "MonMontage"},
+  {"dossier": "D:/archives/MonMontage", "montage": "MonMontage"}
+]
+```
+
+- **Plusieurs dossiers, par priorité** : un paquet est pris dans le premier dossier qui l'a (avec ses `.uexp`/`.ubulk`). `dossier` peut être
+  le dossier du montage (celui qui contient `Content/`), son `Content/`, ou un sous-dossier ; `inclure` limite à des sous-dossiers de `Content/`.
+- **Seulement ce qui sert** : l'outil part des clés de ta référence (et du Lua) qui visent ce montage et des paquets cuits du pack qui
+  l'importent, lit la table des imports de chaque paquet cuit et reprend la fermeture. Le reste des dossiers est ignoré et listé au rapport
+  (`"tout": true` sur une entrée pour tout reprendre).
+- Les fichiers sont reliés (lien dur, sinon copie) sous leur montage, qui est ajouté aux `unreal_folders` ; les clés sont celles de la
+  référence (une clé citée par le Lua mais absente de la référence est signalée, jamais inventée).
+- **Chaque import est vérifié** : fourni par le pack assemblé, le moteur (contenu des plugins du moteur compris, même règle que le vérificateur)
+  ou un pack prérequis (fichier contrôlé si `packs_assets` contient le prérequis cuit). Un import dur introuvable **fait échouer l'assemblage**,
+  liste à l'appui (`<travail>/cuits_repris.json`) ; l'ancien pack ne bouge pas. Les imports qui vivent dans un montage que l'outil cuit (dossiers
+  du pack, plugins du moteur inclus) deviennent des racines de la cuisson suivante.
+- Marche avec `assembler` (sans Unreal). Ligne de commande : `--cuits-repris DOSSIER=MONTAGE`, répétable dans l'ordre de priorité.
+  Pas encore dans la fenêtre : passe par un fichier de config.
+
 ## Vérifier un pack avant de le livrer
 
 `outils/verifier_pack/` contient un petit vérificateur (C#, basé sur [CUE4Parse](https://github.com/FabianFG/CUE4Parse)) qui lit chaque
@@ -191,7 +217,7 @@ dotnet publish -c Release -o bin
 bin\verifier_pack.exe <dossier_du_pack> --packs <dossier_Assets_du_serveur> [--moteur <racine UE>]
 ```
 
-Code de sortie 0 : aucun manquant. Les imports vers le gabarit de base de l'ADK (`ThirdPerson`, `Input`, `Mannequins`…) sont listés
+Code de sortie 0 : aucun manquant (lancé par `--verifier`, un défaut fait sortir la commande avec le code 2 et « ÉCHEC : … NE PAS poser ce pack »). Les imports vers le gabarit de base de l'ADK (`ThirdPerson`, `Input`, `Mannequins`…) sont listés
 « hors pack, toléré » plutôt que comptés comme des erreurs (`--tolerer` pour changer la liste). Passe `--verifier bin\verifier_pack.exe` à
 `cuire` pour qu'il tourne automatiquement après l'assemblage.
 

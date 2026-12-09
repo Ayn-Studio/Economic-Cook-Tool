@@ -45,6 +45,7 @@ def ecrire(cfg, analyse, cuisson, assemblage, duree_s, sortie):
         R["alertes"].append("CROISEMENT : %d paquet(s) retiré(s) du pack sont cités par le pack « %s »" % (d.get("_total", 0), pk))
     if R["cles"]["retirees"]:
         R["alertes"].append("%d clé(s) de la référence ou du Lua non écrites (voir « Clés Assets.toml » : raison de chacune)" % len(R["cles"]["retirees"]))
+    R["cuits_repris"] = assemblage.get("cuits_repris")
     R["superposition"] = {k: v for k, v in (assemblage.get("superposition") or {}).items() if k not in ("a_envoyer", "en_ligne_non_produits")} or None
     if R["superposition"]:
         R["superposition"]["n_en_ligne_non_produits"] = len(assemblage["superposition"]["en_ligne_non_produits"])
@@ -99,6 +100,9 @@ def ecrire(cfg, analyse, cuisson, assemblage, duree_s, sortie):
     L.append("")
     L.extend(lignes_cles(R["cles"]))
     L.append("")
+    if R["cuits_repris"]:
+        L.extend(lignes_repris(R["cuits_repris"]))
+        L.append("")
     if R["superposition"]:
         L.extend(lignes_superposition(assemblage["superposition"]))
         L.append("")
@@ -168,4 +172,31 @@ def lignes_superposition(D):
         len(D["en_ligne_non_produits"]), len(D.get("en_ligne_non_produits_cites_par_une_cle", []))))
     if D.get("fichiers_listes"):
         L.append("- listes : %s" % ", ".join(D["fichiers_listes"]))
+    return L
+
+
+def lignes_repris(C):
+    """Section « cuits repris » (rapport et console)."""
+    I = C.get("imports") or {}
+    L = ["## Cuits repris sans source : %d paquets, %d fichiers, %s" % (C["paquets"], C["fichiers"], octets_lisibles(C["octets"])),
+         "- racines de la fermeture : %d clés (référence, Lua), %d paquets importés par des paquets cuits du pack" % (
+             C["racines"]["cles"], C["racines"]["importes_par_le_pack"])]
+    for e in C["sources"]:
+        L.append("  - source (priorité %d) %s, montage %s%s : %d paquets disponibles, **%d pris**" % (
+            C["sources"].index(e) + 1, e["dossier"], e["montage"], (" [%s]" % ", ".join(e["inclure"])) if e["inclure"] else "",
+            e["paquets"], e["paquets_pris"]))
+    L.append("- clés gardées : %d %s" % (len(C.get("cles_gardees", [])), C.get("cles_gardees", [])[:20]))
+    if C.get("cles_reference_absentes"):
+        L.append("- clés de la référence absentes des sources (retirées) : %s" % C["cles_reference_absentes"])
+    for x in C.get("lua_sans_cle", []):
+        L.append("- citée par le Lua sans clé dans la référence : %s -> %s" % (x["cle"], x["paquet"]))
+    L.append("- imports hors montage : %d, fournis par %s ; **manquants : %d**" % (
+        I.get("imports", 0), I.get("fournis_par", {}), len({m["paquet"] for m in C.get("manquants", [])})))
+    for m in C.get("manquants", [])[:30]:
+        L.append("  - MANQUANT %s (importé par %s : %s)" % (m["paquet"], m["importe_par"], m["raison"]))
+    L.append("- ignorés (dans les sources, hors fermeture, non embarqués) : %d%s" % (
+        len(C["ignores"]), (" : " + ", ".join(C["ignores"][:30]) + (" …" if len(C["ignores"]) > 30 else "")) if C["ignores"] else ""))
+    pris_ailleurs = [q for q, i in C["paquets_detail"].items() if i["rang"] > 0]
+    if pris_ailleurs:
+        L.append("- pris dans une source de priorité inférieure (absents des précédentes) : %s" % pris_ailleurs[:30])
     return L

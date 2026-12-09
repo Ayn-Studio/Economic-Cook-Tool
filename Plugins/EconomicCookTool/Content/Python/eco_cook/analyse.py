@@ -230,6 +230,8 @@ def empreinte(cfg, mnt, racines):
     """Résumé de ce dont dépend l'analyse : réglages utiles + date/taille des .uasset/.umap des cartes et des racines
     + liste blanche en fichier + Assets.toml de l'ancien pack. Deux analyses de même empreinte donnent le même résultat."""
     cles = {k: cfg.get(k) for k in CLES_EMPREINTE}
+    if cfg.get("cuits_repris"):          # seulement si utilisée : les empreintes des configs sans cette option ne changent pas
+        cles["cuits_repris"] = cfg["cuits_repris"]
     fich = {}
     for r in sorted(racines):
         src = mnt.fichier_source(r)
@@ -341,6 +343,8 @@ def recharger(cfg, dossier_travail, mnt):
     R["lua"] = None if not extra["lua"] else {k: v for k, v in extra["lua"].items() if k != "resolues"} | {
         "resolues": [{k: r[k] for k in ("pack", "cle", "paquet", "section", "brut", "chemin", "origine", "sources")} for r in extra["lua"]["resolues"]]}
     R["alertes"] = list(cfg.get("_notes", [])) + extra["alertes"] + [a for a in R.get("alertes", []) if a.startswith(("PLUGIN", "DOSSIER"))]
+    # les imports des cuits repris ne sont pas signalés ici : le contrôle des imports de l'assemblage dit lesquels manquent vraiment
+    nouvelles = {q for q in nouvelles if not str(extra["paquets"][q]).startswith("cuits repris")}
     if nouvelles - anciennes:
         R["alertes"].append("assembler : %d racine(s) de la liste blanche/Lua n'étaient pas dans la cuisson reprise (ex. %s) : relancer « cuire »"
                             % (len(nouvelles - anciennes), sorted(nouvelles - anciennes)[:3]))

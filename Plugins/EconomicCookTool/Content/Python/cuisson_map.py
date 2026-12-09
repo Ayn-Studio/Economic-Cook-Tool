@@ -38,6 +38,9 @@ def parser():
     p.add_argument("--superposer", action="store_true", default=None,
                    help="mode superposition : garder les clés dont le fichier est en ligne, lister les seuls fichiers à envoyer")
     p.add_argument("--en-ligne", dest="en_ligne", help="superposition : manifeste md5 (md5sum) ou dossier du pack en ligne")
+    p.add_argument("--cuits-repris", action="append", dest="cuits_repris", metavar="DOSSIER=MONTAGE",
+                   help="dossier de fichiers déjà cuits sans source, repris sous ce montage (fermeture des imports des clés) ; "
+                        "répétable, par ordre de priorité")
     p.add_argument("--avant-pack", action="append", dest="avant_packs", help="pack comptabilisé dans « avant » (répétable)")
     p.add_argument("--sortie")
     p.add_argument("--travail")
@@ -59,7 +62,7 @@ def fusion(a):
          "ancien_pack": a.ancien_pack, "avant_packs": a.avant_packs, "sortie": a.sortie, "travail": a.travail, "nom_pack": a.nom_pack,
          "dossiers_pack": a.dossiers_pack, "plugin": a.plugin, "moteur_inclus": a.moteur_inclus, "copie_legere": a.copie_legere,
          "sans_ddc_materiaux": a.sans_ddc_materiaux, "assets_toml_reference": a.assets_toml_reference, "superposer": a.superposer,
-         "en_ligne": a.en_ligne}
+         "en_ligne": a.en_ligne, "cuits_repris": a.cuits_repris}
     cfg = config.charger(a.config, s)
     cfg.setdefault("avant_packs", [])
     if a.lb_fichier:
@@ -211,6 +214,9 @@ def main():
         print("pack précédent gardé :", As["pack_precedent"])
     for l in rapport.lignes_cles(As["cles"]):
         print(l, flush=True)
+    if As.get("cuits_repris"):
+        for l in rapport.lignes_repris(As["cuits_repris"]):
+            print(l, flush=True)
     if As.get("superposition"):
         for l in rapport.lignes_superposition(As["superposition"]):
             print(l, flush=True)
@@ -221,6 +227,12 @@ def main():
     print("durée totale : %s" % duree.lisible(time.time() - t0), flush=True)
     if not a.garder:
         print("(les cuissons intermédiaires restent dans %s ; supprimer avec : cuisson_map.py nettoyer --travail ...)" % cfg["travail"])
+    v = As.get("verification_imports")
+    if v and v["code"] != 0:
+        # échec explicite : le pack est écrit (pour l'examiner) mais il ne doit pas être posé
+        print("ÉCHEC : le vérificateur d'imports signale des imports manquants (code %d) : NE PAS poser ce pack ; détail dans %s.md"
+              % (v["code"], base), flush=True)
+        sys.exit(2)
 
 
 if __name__ == "__main__":
