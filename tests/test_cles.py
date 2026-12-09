@@ -230,6 +230,31 @@ class Union(Projet):
         self.assertEqual(t["entrees"]["S_Vague"][0], "sounds")
 
 
+class PackGame(Temporaire):
+    """Pack de contenu /Game (is_plugin_content = false) : chemins `Dos/...`, fichiers cuits sous Proj/Content/Dos."""
+    def test_union_et_superposition_pack_game(self):
+        lot = self.d + "/travail/cuit_lot1"
+        for rel in ("Props/SM_A", "Bateaux/BP_B"):
+            ecrire(lot + "/Proj/Content/Dos/" + rel + ".uasset", b"\0" * 16)
+            ecrire(lot + "/Proj/Content/Dos/" + rel + ".uexp", b"DXBC")
+        ref = self.d + "/ref/Assets.toml"
+        ecrire(ref, TOML_REF.replace("is_plugin_content =     true", "is_plugin_content =     false")
+               .replace('SM_Garde = "Dos/Props/SM_Garde"', 'SM_A = "Dos/Props/SM_A"'))
+        man = self.d + "/md5.txt"
+        ecrire(man, "%s  ./Dos/Props/SM_AilleursEnLigne.uasset\n" % ("3" * 32))
+        mnt = types.SimpleNamespace(nom_projet="Proj", moteur="", version="5.7", fichier_source=lambda q: "src")
+        cfg = {"sortie": self.d + "/sortie", "nom_pack": "pack-map", "ancien_pack": "", "plugin": False, "dossiers_pack": ["Dos"],
+               "moteur_inclus": [], "maps": [], "prerequis": [], "packs_assets": [], "version_pack": "", "titre_pack": "", "auteur_pack": "",
+               "_toml_reference": ref, "_ancien_pack_cuit": False, "superposer": True, "en_ligne": man}
+        an = {"lua": {"resolues": [], "neuves": []}, "liste_blanche": ["/Game/Dos/Bateaux/BP_B"], "classes": {"/Game/Dos/Bateaux/BP_B": "Blueprint"}}
+        R = assemblage.assembler(cfg, mnt, {"lots": [{"lot": 1, "sortie": lot, "dossier_projet": lot + "/Proj"}]}, an, self.d + "/travail")
+        e = toml_assets.lire(R["pack"] + "/Assets.toml")["entrees"]
+        self.assertEqual(e["BP_B"][:2], ("blueprints", '"Dos/Bateaux/BP_B"'))
+        self.assertIn("SM_A", e)
+        self.assertIn("SM_AilleursEnLigne", e, "préfixe « ./ » du manifeste retiré, chemin /Game sans Content/")
+        self.assertNotIn("SM_Litterale", e)
+
+
 class Reference(Projet):
     def test_ancien_pack_reduit_a_son_assets_toml_devient_une_reference(self):
         ancien = self.d + "/enligne/pack-map"
