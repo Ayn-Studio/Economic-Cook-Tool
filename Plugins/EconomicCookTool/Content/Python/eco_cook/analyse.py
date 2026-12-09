@@ -23,13 +23,13 @@ def racines_cartes(cfg, mnt):
     return rac, al
 
 
-def fermeture_ue(cfg, mnt, uproject_travail, racines, dossier_travail):
+def fermeture_ue(cfg, mnt, uproject_travail, racines, dossier_travail, classes_de=()):
     ent = norm(dossier_travail + "/analyse_entree.json")
     sor = norm(dossier_travail + "/analyse_sortie.json")
     os.makedirs(dossier_travail, exist_ok=True)
     if os.path.exists(sor):
         os.remove(sor)
-    json.dump({"racines": sorted(racines)}, open(ent, "w", encoding="utf-8"))
+    json.dump({"racines": sorted(racines), "classes_de": sorted(set(classes_de))}, open(ent, "w", encoding="utf-8"))
     cmd = [ue.exe_cmd(mnt), uproject_travail, "-run=pythonscript", "-script=" + norm(SCRIPT_UE), "-unattended", "-nopause",
            "-nosplash", "-NullRHI", "-stdout", "-FullStdOutLogOutput"]
     print("analyse : fermeture par l'Asset Registry (%d racines)" % len(racines), flush=True)
@@ -138,7 +138,7 @@ def estimer(cfg, mnt, fermeture, rac_extra, packs=None):
     src_total = sum(mnt.taille_source(n) for n in dans)
     R["taille_source"] = src_total
     ancien = None
-    if cfg["ancien_pack"]:
+    if cfg.get("_ancien_pack_cuit"):
         ancien = lire_taille_cuite(cfg["ancien_pack"])
         avant = sum(ancien.values())
         gardes, utilises = 0, set()
@@ -213,8 +213,8 @@ def croisements(cfg, retirees, dossiers_assets, exclus):
     return out
 
 
-VERSION_ANALYSE = "0.7.0"   # change quand le contenu de analyse.json change : invalide les analyses mises de côté
-CLES_EMPREINTE = ("uproject", "moteur", "maps", "liste_blanche", "lua", "packs_assets", "ancien_pack", "nom_pack", "dossiers_pack", "plugin",
+VERSION_ANALYSE = "0.7.2"   # change quand le contenu de analyse.json change : invalide les analyses mises de côté
+CLES_EMPREINTE = ("uproject", "moteur", "maps", "liste_blanche", "lua", "packs_assets", "ancien_pack", "assets_toml_reference", "nom_pack", "dossiers_pack", "plugin",
                   "moteur_inclus", "avant_packs", "dossiers_plugins_en_plus", "prerequis")
 
 
@@ -238,8 +238,8 @@ def empreinte(cfg, mnt, racines):
     lbf = (cfg.get("liste_blanche") or {}).get("fichier")
     if lbf:
         aux["liste_blanche_fichier"] = _stat_fichier(lbf)
-    if cfg.get("ancien_pack"):
-        aux["ancien_toml"] = _stat_fichier(os.path.join(cfg["ancien_pack"], "Assets.toml"))
+    if cfg.get("_toml_reference"):
+        aux["toml_reference"] = _stat_fichier(cfg["_toml_reference"])
     for b in cfg.get("packs_assets") or []:
         aux["assets:" + b] = _stat_fichier(b)
     if cfg.get("lua") and os.path.isdir(cfg["lua"]):
@@ -272,8 +272,8 @@ def analyser(cfg, dossier_travail, uproject_travail, lancer_ue=True, reutiliser=
     reutiliser=True : si une analyse de même empreinte existe déjà dans dossier_travail, elle est reprise sans relancer Unreal."""
     cfg = config.completer(cfg)
     mnt = Montages(cfg["uproject"], cfg["moteur"] or None, cfg["dossiers_plugins_en_plus"])
-    packs = toml_assets.inventaire_packs(cfg["packs_assets"]) if cfg["packs_assets"] else {}
-    alertes = []
+    packs = config.inventaire(cfg)
+    alertes = list(cfg.get("_notes", []))
     rc, al = racines_cartes(cfg, mnt)
     alertes += al
     extra = config.racines_supplementaires(cfg, mnt, packs)
@@ -282,19 +282,26 @@ def analyser(cfg, dossier_travail, uproject_travail, lancer_ue=True, reutiliser=
     for k, v in extra["paquets"].items():
         racines.setdefault(k, v)
     R = {"cartes": cfg["maps"], "racines": {"cartes_et_externes": len(rc), "liste_blanche_et_lua": len(extra["paquets"])},
-         "liste_blanche_lua": extra["paquets"],
+         "liste_blanche_lua": extra["paquets"], "liste_blanche": extra["liste_blanche"],
          "lua": None if not extra["lua"] else {k: v for k, v in extra["lua"].items() if k != "resolues"} |
-         {"resolues": [{"pack": r["pack"], "cle": r["cle"], "paquet": r["paquet"]} for r in extra["lua"]["resolues"]]}}
+         {"resolues": [{k: r[k] for k in ("pack", "cle", "paquet", "section", "brut", "chemin", "origine", "sources")}
+                       for r in extra["lua"]["resolues"]]}}
+    classes_de = list(extra["liste_blanche"]) + [n["paquet"] for n in ((extra["lua"] or {}).get("neuves") or [])]
     emp = empreinte(cfg, mnt, list(racines)) if lancer_ue else ""
     if lancer_ue and reutiliser:
         R0 = analyse_fraiche(dossier_travail, emp)
         if R0:
+            # le relevé Lua et la liste blanche sont refaits (rapides, sans Unreal) : seule la fermeture d'Unreal est reprise
+            for k in ("lua", "liste_blanche_lua", "liste_blanche", "racines", "cartes"):
+                R0[k] = R[k]
+            R0["alertes"] = alertes + [a for a in R0.get("alertes", []) if a not in alertes and "concaténation" not in a and not a.startswith("Lua cite")]
             print("analyse : réutilisée (même config, mêmes cartes et racines, faite à %s) : Unreal n'est pas relancé ; --reanalyser pour la refaire"
                   % R0["_reutilisee_depuis"], flush=True)
             return R0
     if lancer_ue:
         with duree.etape("analyse : fermeture Asset Registry (Unreal)"):
-            fer = fermeture_ue(cfg, mnt, uproject_travail, list(racines), dossier_travail)
+            fer = fermeture_ue(cfg, mnt, uproject_travail, list(racines), dossier_travail, classes_de)
+        R["classes"] = fer.get("classes", {})
         with duree.etape("analyse : estimation", afficher=False):
             R["fermeture"] = estimer(cfg, mnt, fer, extra, packs)
         retirees = R["fermeture"].pop("_ancien_cles_retirees", [])
@@ -304,7 +311,7 @@ def analyser(cfg, dossier_travail, uproject_travail, lancer_ue=True, reutiliser=
             json.dump(sorted(fer["paquets"]), f)
         for a in R["fermeture"].get("alertes_plugins", []):
             alertes.append(a)
-        if cfg["ancien_pack"] and cfg.get("croiser", True) and retirees:
+        if cfg.get("_ancien_pack_cuit") and cfg.get("croiser", True) and retirees:
             with duree.etape("analyse : croisements avec les autres packs"):
                 R["croisements"] = croisements(cfg, retirees, cfg["packs_assets"], {cfg["nom_pack"], os.path.basename(norm(cfg["ancien_pack"]).rstrip("/"))})
     R["alertes"] = alertes
@@ -314,6 +321,29 @@ def analyser(cfg, dossier_travail, uproject_travail, lancer_ue=True, reutiliser=
         import time
         with open(dossier_travail + "/analyse_empreinte.json", "w", encoding="utf-8") as f:
             json.dump({"empreinte": emp, "heure": time.strftime("%d/%m %H:%M"), "version": VERSION_ANALYSE}, f)
+    return R
+
+
+def recharger(cfg, dossier_travail, mnt):
+    """analyse.json d'un travail déjà cuit (action « assembler ») ; relevé Lua et liste blanche refaits (rapides, sans Unreal)."""
+    cfg = config.completer(cfg)
+    try:
+        with open(dossier_travail + "/analyse.json", encoding="utf-8") as f:
+            R = json.load(f)
+    except OSError:
+        raise SystemExit("assembler : pas d'analyse.json dans " + dossier_travail)
+    packs = config.inventaire(cfg)
+    extra = config.racines_supplementaires(cfg, mnt, packs)
+    anciennes = set(R.get("liste_blanche_lua", {}))
+    nouvelles = set(extra["paquets"])
+    R["liste_blanche_lua"] = extra["paquets"]
+    R["liste_blanche"] = extra["liste_blanche"]
+    R["lua"] = None if not extra["lua"] else {k: v for k, v in extra["lua"].items() if k != "resolues"} | {
+        "resolues": [{k: r[k] for k in ("pack", "cle", "paquet", "section", "brut", "chemin", "origine", "sources")} for r in extra["lua"]["resolues"]]}
+    R["alertes"] = list(cfg.get("_notes", [])) + extra["alertes"] + [a for a in R.get("alertes", []) if a.startswith(("PLUGIN", "DOSSIER"))]
+    if nouvelles - anciennes:
+        R["alertes"].append("assembler : %d racine(s) de la liste blanche/Lua n'étaient pas dans la cuisson reprise (ex. %s) : relancer « cuire »"
+                            % (len(nouvelles - anciennes), sorted(nouvelles - anciennes)[:3]))
     return R
 
 

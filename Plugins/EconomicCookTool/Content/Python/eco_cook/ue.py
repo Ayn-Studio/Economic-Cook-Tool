@@ -43,7 +43,7 @@ def lancer(commande, journal, env=None, echo=True):
 
 
 def _junction(lien, cible):
-    r = subprocess.run(["cmd", "/c", "mklink", "/J", lien.replace("/", "\\"), cible.replace("/", "\\")], capture_output=True, text=True)
+    r = subprocess.run(["cmd", "/c", "mklink", "/J", lien.replace("/", "\\"), cible.replace("/", "\\")], capture_output=True, text=True, errors="replace")
     if r.returncode != 0:
         raise SystemExit("jonction impossible %s -> %s : %s" % (lien, cible, r.stdout + r.stderr))
 

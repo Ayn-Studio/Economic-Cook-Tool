@@ -2,8 +2,9 @@
 
 Entrée  : fichier JSON dont le chemin est dans la variable d'environnement ECOCOOK_ENTREE
           {"racines": ["/Mount/Paquet", ...], "ignorer_prefixes": ["/Engine/", "/Script/"]}
+          "classes_de": ["/Mount/Paquet", ...] (facultatif : paquets dont on veut la classe d'asset)
 Sortie  : fichier JSON ECOCOOK_SORTIE
-          {"paquets": {nom: {"dur": bool, "parent": nom}}, "absents_du_registre": [...], "stats": {...}}
+          {"paquets": {nom: {"dur": bool, "parent": nom}}, "absents_du_registre": [...], "classes": {paquet: "Blueprint"}, "stats": {...}}
 `dur` = atteint par au moins une référence dure (sinon uniquement par des références souples).
 """
 import json
@@ -69,7 +70,28 @@ def main():
                 pile.append(d)  # ses propres dépendances deviennent « dures » aussi
         if n % 5000 == 0:
             unreal.log("ECOCOOK %d paquets visites, %d trouves" % (n, len(paquets)))
-    json.dump({"paquets": paquets, "absents_du_registre": absents,
+    # classe des assets dont l'outil peut créer la clé (liste blanche, clés neuves du Lua) : section de l'Assets.toml
+    classes = {}
+    for p in entree.get("classes_de", []):
+        try:
+            donnees = ar.get_assets_by_package_name(p)
+        except Exception as e:  # noqa
+            unreal.log_warning("classe %s : %s" % (p, e))
+            continue
+        nom = p.rsplit("/", 1)[-1]
+        choix = [d for d in donnees if str(d.asset_name) == nom] or list(donnees)
+        if choix:
+            d = choix[0]
+            c = ""
+            try:
+                c = str(d.asset_class_path.get_editor_property("asset_name"))
+            except Exception:  # noqa
+                try:
+                    c = str(d.asset_class_path.asset_name)
+                except Exception:  # noqa
+                    c = str(getattr(d, "asset_class", "") or "")
+            classes[p] = c
+    json.dump({"paquets": paquets, "absents_du_registre": absents, "classes": classes,
                "stats": {"visites": n, "total": len(paquets), "secondes": round(time.time() - t0, 1)}},
               open(sortie, "w", encoding="utf-8"))
     unreal.log("ECOCOOK fin : %d paquets en %.0f s -> %s" % (len(paquets), time.time() - t0, sortie))

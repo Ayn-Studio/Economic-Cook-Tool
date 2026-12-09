@@ -53,6 +53,7 @@ void SCuissonWindow::ChargerDerniereConfig()
 	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Texte), J) || !J.IsValid()) { return; }
 	auto Txt = [&](const TCHAR* Cle, const TSharedPtr<SEditableTextBox>& T) { FString V; if (J->TryGetStringField(Cle, V) && !V.IsEmpty()) { T->SetText(FText::FromString(V)); } };
 	Txt(TEXT("uproject"), TxtProjet); Txt(TEXT("lua"), TxtLua); Txt(TEXT("ancien_pack"), TxtAncienPack); Txt(TEXT("sortie"), TxtSortie);
+	Txt(TEXT("assets_toml_reference"), TxtReference); Txt(TEXT("en_ligne"), TxtEnLigne);
 	Txt(TEXT("travail"), TxtTravail); Txt(TEXT("nom_pack"), TxtNomPack); Txt(TEXT("copie_legere"), TxtCopie);
 	TxtPacksAssets->SetText(FText::FromString(Joindre(J, TEXT("packs_assets"), TEXT(";"))));
 	TxtDossiers->SetText(FText::FromString(Joindre(J, TEXT("dossiers_pack"), TEXT(";"))));
@@ -62,6 +63,7 @@ void SCuissonWindow::ChargerDerniereConfig()
 	if (J->TryGetObjectField(TEXT("liste_blanche"), LB)) { TxtListeBlanche->SetText(FText::FromString(Joindre(*LB, TEXT("paquets"), TEXT("\n")))); }
 	J->TryGetBoolField(TEXT("plugin"), bPlugin);
 	J->TryGetBoolField(TEXT("sans_ddc_materiaux"), bSansDdcMateriaux);
+	J->TryGetBoolField(TEXT("superposer"), bSuperposer);
 }
 
 bool SCuissonWindow::CapturerDansFichier(const FString& Chemin)
@@ -101,6 +103,8 @@ void SCuissonWindow::Construct(const FArguments& InArgs)
 	TxtLua = SNew(SEditableTextBox);
 	TxtPacksAssets = SNew(SEditableTextBox);
 	TxtAncienPack = SNew(SEditableTextBox);
+	TxtReference = SNew(SEditableTextBox);
+	TxtEnLigne = SNew(SEditableTextBox);
 	TxtCopie = SNew(SEditableTextBox);
 	TxtCartes = SNew(SMultiLineEditableTextBox).AutoWrapText(false);
 	TxtListeBlanche = SNew(SMultiLineEditableTextBox).AutoWrapText(false);
@@ -127,7 +131,15 @@ void SCuissonWindow::Construct(const FArguments& InArgs)
 				+ SVerticalBox::Slot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("Ajouter la sélection du Content Browser"))).OnClicked(this, &SCuissonWindow::OnAjouterSelection)]
 				+ SVerticalBox::Slot().AutoHeight()[Ligne(TEXT("Dossier Lua (Packages/ d'un serveur nanos, facultatif)"), TxtLua, TEXT("Les clés pack::Asset trouvées sont ajoutées d'office."))]
 				+ SVerticalBox::Slot().AutoHeight()[Ligne(TEXT("Dossiers Assets de serveurs (séparés par ;)"), TxtPacksAssets, TEXT("Sert à résoudre les clés du Lua par les Assets.toml."))]
-				+ SVerticalBox::Slot().AutoHeight()[Ligne(TEXT("Ancien pack (facultatif)"), TxtAncienPack, TEXT("Reprend en-tête et clés ; jamais modifié."))]
+				+ SVerticalBox::Slot().AutoHeight()[Ligne(TEXT("Ancien pack cuit (facultatif)"), TxtAncienPack, TEXT("Reprend en-tête et clés, compare les shaders ; jamais modifié."))]
+				+ SVerticalBox::Slot().AutoHeight()[Ligne(TEXT("Assets.toml de référence (facultatif, sans pack cuit)"), TxtReference, TEXT("Ex. copie de l'Assets.toml en ligne : ses clés sont reprises si leur fichier est cuit."))]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+				[
+					SNew(SCheckBox).IsChecked_Lambda([this]() { return bSuperposer ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+					.OnCheckStateChanged_Lambda([this](ECheckBoxState S) { bSuperposer = (S == ECheckBoxState::Checked); })
+					[SNew(STextBlock).Text(FText::FromString(TEXT("Superposer au pack en ligne (n'envoyer que ce qui change)")))]
+				]
+				+ SVerticalBox::Slot().AutoHeight()[Ligne(TEXT("Fichiers en ligne (superposition)"), TxtEnLigne, TEXT("Manifeste md5 (sortie de md5sum sur le serveur) ou dossier du pack en ligne."))]
 				+ SVerticalBox::Slot().AutoHeight()[Ligne(TEXT("Plugins du moteur à embarquer (séparés par ;)"), TxtMoteurInclus, TEXT("Ex. Water;Landmass si la carte les utilise."))]
 				+ SVerticalBox::Slot().AutoHeight()[Ligne(TEXT("Nom du nouveau pack"), TxtNomPack, TEXT("Écrit à côté, jamais par-dessus l'ancien."))]
 				+ SVerticalBox::Slot().AutoHeight()[Ligne(TEXT("Dossiers du pack (unreal_folders, séparés par ;)"), TxtDossiers, TEXT("Ex. MonDossier. Vide = repris de l'ancien pack."))]
@@ -239,6 +251,9 @@ FString SCuissonWindow::EcrireConfig() const
 	J->SetStringField(TEXT("lua"), TxtLua->GetText().ToString());
 	J->SetArrayField(TEXT("packs_assets"), VersJson(Decouper(TxtPacksAssets->GetText().ToString())));
 	J->SetStringField(TEXT("ancien_pack"), TxtAncienPack->GetText().ToString());
+	J->SetStringField(TEXT("assets_toml_reference"), TxtReference->GetText().ToString());
+	J->SetBoolField(TEXT("superposer"), bSuperposer);
+	J->SetStringField(TEXT("en_ligne"), TxtEnLigne->GetText().ToString());
 	J->SetStringField(TEXT("sortie"), TxtSortie->GetText().ToString());
 	J->SetStringField(TEXT("travail"), TxtTravail->GetText().ToString());
 	J->SetStringField(TEXT("nom_pack"), TxtNomPack->GetText().ToString());

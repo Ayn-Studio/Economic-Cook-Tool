@@ -3,6 +3,7 @@
   python cuisson_map.py analyser --config cfg.json
   python cuisson_map.py cuire    --config cfg.json     (analyse + cuisson + assemblage + rapport)
   python cuisson_map.py lua      --config cfg.json     (relevé des clés pack::Asset seulement, sans Unreal)
+  python cuisson_map.py assembler --config cfg.json    (refait pack + Assets.toml + rapport depuis le travail déjà cuit, sans Unreal)
   python cuisson_map.py nettoyer --travail D:\\dossier  (supprime cuissons et copie légère d'un travail)
 Tout peut aussi se donner en options (--uproject, --map, --sortie ... voir --help).
 """
@@ -22,7 +23,7 @@ from eco_cook.chemins import Montages, norm  # noqa: E402
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("action", choices=["analyser", "cuire", "lua", "nettoyer"])
+    p.add_argument("action", choices=["analyser", "cuire", "lua", "assembler", "nettoyer"])
     p.add_argument("--config")
     p.add_argument("--uproject")
     p.add_argument("--moteur")
@@ -31,7 +32,12 @@ def parser():
     p.add_argument("--ajouter", action="append", dest="lb_paquets", help="paquet ou dossier à ajouter (répétable)")
     p.add_argument("--lua", help="dossier Packages/ d'un serveur nanos")
     p.add_argument("--packs-assets", action="append", dest="packs_assets", help="dossier Assets/ d'un serveur (répétable)")
-    p.add_argument("--ancien-pack")
+    p.add_argument("--ancien-pack", help="dossier d'un pack CUIT existant (clés, tailles avant, garde-fou des shaders)")
+    p.add_argument("--assets-toml-reference", dest="assets_toml_reference",
+                   help="Assets.toml (ou dossier qui le contient) : source de clés sans pack cuit (ex. copie de l'Assets.toml en ligne)")
+    p.add_argument("--superposer", action="store_true", default=None,
+                   help="mode superposition : garder les clés dont le fichier est en ligne, lister les seuls fichiers à envoyer")
+    p.add_argument("--en-ligne", dest="en_ligne", help="superposition : manifeste md5 (md5sum) ou dossier du pack en ligne")
     p.add_argument("--avant-pack", action="append", dest="avant_packs", help="pack comptabilisé dans « avant » (répétable)")
     p.add_argument("--sortie")
     p.add_argument("--travail")
@@ -52,7 +58,8 @@ def fusion(a):
     s = {"uproject": a.uproject, "moteur": a.moteur, "maps": a.maps, "lua": a.lua, "packs_assets": a.packs_assets,
          "ancien_pack": a.ancien_pack, "avant_packs": a.avant_packs, "sortie": a.sortie, "travail": a.travail, "nom_pack": a.nom_pack,
          "dossiers_pack": a.dossiers_pack, "plugin": a.plugin, "moteur_inclus": a.moteur_inclus, "copie_legere": a.copie_legere,
-         "sans_ddc_materiaux": a.sans_ddc_materiaux}
+         "sans_ddc_materiaux": a.sans_ddc_materiaux, "assets_toml_reference": a.assets_toml_reference, "superposer": a.superposer,
+         "en_ligne": a.en_ligne}
     cfg = config.charger(a.config, s)
     cfg.setdefault("avant_packs", [])
     if a.lb_fichier:
@@ -144,27 +151,48 @@ def main():
         mnt = Montages(cfg["uproject"], cfg["moteur"] or None)
         from eco_cook import toml_assets
         packs = toml_assets.inventaire_packs(cfg["packs_assets"])
+        packs = config.inventaire(cfg)
         r = config.racines_supplementaires(cfg, mnt, packs)
+        lr = r["lua"] or {}
         print(json.dumps({"paquets_ajoutes": r["paquets"], "alertes": r["alertes"],
-                          "lua": {k: v for k, v in (r["lua"] or {}).items() if k not in ("resolues", "concat")}}, indent=1, ensure_ascii=False))
+                          "lua": {k: v for k, v in lr.items() if k not in ("resolues", "concat", "inconnues", "inconnues_detail")},
+                          "resolues_par_concatenation": ["%s::%s  %s" % (x["pack"], x["cle"], ", ".join(x["sources"][:2]))
+                                                         for x in lr.get("resolues", []) if x.get("origine") == "concaténation"],
+                          "concatenations_non_resolues": ["%s:%d  %s  [%s]" % tuple(c) for c in lr.get("concat", [])]},
+                         indent=1, ensure_ascii=False))
         return
     cfg = preparer(cfg, a)
     duree.reinitialiser()
     alertes_disque = disque.avertissements({"travail": cfg["travail"], "sortie": cfg["sortie"]} if a.action == "cuire" else {"travail": cfg["travail"]})
     for t in alertes_disque:
         print("ATTENTION", t, flush=True)
-    proj = projet_de_travail(cfg)
-    mnt = Montages(proj, cfg["moteur"] or None, cfg["dossiers_plugins_en_plus"])
+    if a.action == "assembler":
+        proj = cfg["uproject"]
+        mnt = Montages(proj, cfg["moteur"] or None, cfg["dossiers_plugins_en_plus"])
+        R = analyse.recharger(cfg, cfg["travail"], mnt)
+        try:
+            cu = json.load(open(cfg["travail"] + "/cuisson.json", encoding="utf-8"))
+        except OSError:
+            raise SystemExit("assembler : pas de cuisson.json dans %s (lancer « cuire » d'abord)" % cfg["travail"])
+        manq = [l["sortie"] for l in cu["lots"] if not os.path.isdir(l["sortie"])]
+        if manq:
+            raise SystemExit("assembler : dossiers cuits absents : %s" % manq)
+        print("assembler : cuisson reprise de %s (%d lot(s)), sans Unreal" % (cfg["travail"], len(cu["lots"])), flush=True)
+    else:
+        proj = projet_de_travail(cfg)
+        mnt = Montages(proj, cfg["moteur"] or None, cfg["dossiers_plugins_en_plus"])
     mnt.nom_projet = os.path.splitext(os.path.basename(cfg["uproject"]))[0]
-    with duree.etape("analyse"):
-        R = analyse.analyser(cfg, cfg["travail"], proj, reutiliser=(a.action == "cuire" and not a.reanalyser))
+    if a.action != "assembler":
+        with duree.etape("analyse"):
+            R = analyse.analyser(cfg, cfg["travail"], proj, reutiliser=(a.action == "cuire" and not a.reanalyser))
     R["alertes"] = list(R.get("alertes", [])) + alertes_disque
     print(analyse.resume(R), flush=True)
     if a.action == "analyser":
         return
     if not cfg["sortie"]:
         raise SystemExit("--sortie requis pour cuire")
-    cu = cuisson.cuire(cfg, mnt, proj, list(R["liste_blanche_lua"]), cfg["travail"])
+    if a.action != "assembler":
+        cu = cuisson.cuire(cfg, mnt, proj, list(R["liste_blanche_lua"]), cfg["travail"])
     As = assemblage.assembler(cfg, mnt, cu, R, cfg["travail"])
     if a.verifier:
         import subprocess
@@ -181,6 +209,11 @@ def main():
     print("pack :", As["pack"], "%d fichiers, %d octets" % (As["pack_fichiers"], As["pack_octets"]))
     if As.get("pack_precedent"):
         print("pack précédent gardé :", As["pack_precedent"])
+    for l in rapport.lignes_cles(As["cles"]):
+        print(l, flush=True)
+    if As.get("superposition"):
+        for l in rapport.lignes_superposition(As["superposition"]):
+            print(l, flush=True)
     print("rapport :", base + ".md", "| alertes :", len(rap["alertes"]))
     for al in rap["alertes"]:
         if "concaténation" not in al:

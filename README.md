@@ -26,11 +26,13 @@ code Lua les fait apparaître.
 1. **Il analyse** tes maps avec l'Asset Registry d'Unreal : références dures et souples, acteurs externes du World Partition
    (`__ExternalActors__`, `__ExternalObjects__`), sous-niveaux. Tu obtiens la liste des assets et une estimation de la taille, avant de cuire quoi que ce soit.
 2. **Il lit ton Lua.** Toutes les clés `pack::Asset` citées dans le dossier `Packages/` de ton serveur sont retrouvées, résolues grâce aux
-   `Assets.toml` des packs, et ajoutées d'office. La liste t'est montrée ; les clés construites par concaténation (`"pack::" .. nom`) sont signalées.
+   `Assets.toml` des packs, et ajoutées d'office. Les concaténations simples sont comprises (`PACK .. "::BP_Bateau"`, ou `K("SK_Cape")`
+   avec `local function K(nom) return PACK .. "::" .. nom end`) ; les autres (`P.PACK .. "::" .. geste.asset`) sont signalées avec fichier:ligne.
 3. **Il ajoute ta liste blanche** : des assets ou des dossiers entiers que tu veux garder quoi qu'il arrive.
 4. **Il cuit seulement ça** avec le cooker d'Unreal (`-run=Cook -map=… -PACKAGE=…`), par lots, avec les bons réglages pour nanos.
-5. **Il assemble un nouveau pack** au format attendu par nanos (`Assets.toml` avec `unreal_folders`, `is_plugin_content`, les clés de
-   l'ancien pack quand elles existent encore), **à côté** de l'ancien. Ton pack actuel n'est jamais modifié : tu remplaces quand tu as testé.
+5. **Il assemble un nouveau pack** au format attendu par nanos, **à côté** de l'ancien, avec un `Assets.toml` complet : les clés de ta référence
+   qui existent encore, celles que cite ton Lua, une clé neuve pour chaque asset de ta liste blanche qui n'en avait pas, et tes maps
+   (détail plus bas). Ton pack actuel n'est jamais modifié : tu remplaces quand tu as testé.
 6. **Il te rend des comptes** : un rapport `.md` et `.json` avec la taille avant / après, ce qui a été retiré dossier par dossier, ce que la
    liste blanche et le Lua ont ajouté, et les alertes (asset retiré mais cité ailleurs, prérequis introuvable, shader perdu…).
 
@@ -79,7 +81,9 @@ Remplis les champs de haut en bas :
 | **Liste blanche** | Assets ou dossiers à garder en plus, un par ligne. « Ajouter la sélection du Content Browser » remplit la liste depuis ta sélection. |
 | **Dossier Lua** | Le dossier `Packages/` de ton serveur : les clés `pack::Asset` qu'il cite sont ajoutées automatiquement. |
 | **Dossiers Assets** | Le ou les dossiers `Assets/` de tes serveurs, pour résoudre ces clés. |
-| **Ancien pack** | Facultatif. Sert à reprendre l'en-tête et les clés de l'`Assets.toml`, et à mesurer le « avant ». Jamais modifié. |
+| **Ancien pack cuit** | Facultatif. Sert à reprendre l'en-tête et les clés de l'`Assets.toml`, à mesurer le « avant » et à comparer les shaders. Jamais modifié. |
+| **Assets.toml de référence** | Facultatif. Un `Assets.toml` seul (ou son dossier), par exemple copié du serveur : source de clés sans pack cuit. |
+| **Superposer au pack en ligne** / **Fichiers en ligne** | Facultatif. Mode delta : garde les clés des fichiers déjà en ligne et liste les seuls fichiers à envoyer (voir plus bas). |
 | **Plugins du moteur** | Les plugins moteur dont le contenu doit partir avec le pack (ex. `Water;Landmass` si ta map a de l'eau). |
 | **Nom, dossiers du pack, case plugin** | Le nom du nouveau pack, ses `unreal_folders`, et si le contenu vient d'un plugin. |
 | **Sortie / Travail** | Où écrire le pack, et où poser les cuissons intermédiaires (prévois de la place, elles sont supprimées à la fin). |
@@ -98,6 +102,7 @@ Tout ce que fait la fenêtre se fait aussi en ligne de commande, pratique pour u
 python outils/cuisson_map.py analyser --config cfg.json
 python outils/cuisson_map.py cuire    --config cfg.json [--verifier verifier_pack.exe] [--garder] [--reanalyser]
 python outils/cuisson_map.py lua      --config cfg.json     # relevé des clés du Lua seulement, sans Unreal
+python outils/cuisson_map.py assembler --config cfg.json    # refait pack + Assets.toml + rapport depuis la dernière cuisson, sans Unreal
 python outils/cuisson_map.py nettoyer --travail <dossier>   # supprime les cuissons intermédiaires
 ```
 
@@ -117,9 +122,63 @@ Exemple de `cfg.json` :
 }
 ```
 
-Les options (`--map`, `--ajouter`, `--liste-blanche fichier.txt`, `--lua`, `--ancien-pack`, `--dossiers`, `--plugin`, `--moteur`…) écrasent le
-fichier. Une liste blanche en fichier texte contient un paquet ou un dossier par ligne, `#` pour un commentaire. Le moteur est trouvé tout
+Les options (`--map`, `--ajouter`, `--liste-blanche fichier.txt`, `--lua`, `--ancien-pack`, `--assets-toml-reference`, `--superposer`,
+`--en-ligne`, `--dossiers`, `--plugin`, `--moteur`…) écrasent le fichier. Une liste blanche en fichier texte contient un paquet ou un dossier par ligne, `#` pour un commentaire. Le moteur est trouvé tout
 seul (variable `UE_ROOT`, installations de l'Epic Games Launcher, puis emplacements habituels) ; `--moteur` le force.
+
+## Les clés de l'Assets.toml
+
+nanos ne trouve un asset que par sa clé (`mon-pack::BP_Bateau`) : une clé oubliée, c'est « Asset 'BP_Bateau' of type 'Blueprint' not
+found » en jeu. L'outil écrit donc l'**union** de quatre sources, dans cet ordre :
+
+1. **Ta référence** : l'`Assets.toml` de ton pack actuel. Une clé est gardée si son fichier est dans le nouveau pack ; sinon elle est retirée,
+   et le rapport dit pourquoi (« fichier non cuit (hors de cette cuisson) », « hors des dossiers du pack », « asset absent du projet »).
+2. **Ton Lua** : une clé citée et connue d'un `Assets.toml` (le tien ou ceux de `packs_assets`) est ajoutée si elle manque. Une clé citée pour
+   ce pack mais inconnue partout devient une **clé neuve**, sous le nom cité, si un asset de ce nom existe dans les dossiers du pack.
+   Une **map** citée par le Lua n'est jamais ajoutée d'office (elle tirerait toutes ses dépendances) : elle est signalée, ajoute-la aux maps.
+3. **Ta liste blanche** (paquets et dossiers) : chaque asset qu'aucune clé ne désigne encore reçoit une clé = son nom, dans la bonne section
+   selon sa classe lue dans l'Asset Registry (Blueprint → `blueprints`, StaticMesh → `static_meshes`, SoundWave → `sounds`, NiagaraSystem →
+   `particles`, Material → `materials`… le reste dans `others`, comme Forge). La valeur est le chemin du paquet, comme Forge l'écrit :
+   `BP_Bateau = "MonDossier/Bateaux/BP_Bateau"`.
+4. **Tes maps** : clé = nom de la map.
+
+**Collisions.** Une clé existante n'est jamais déplacée. Si le nom d'un asset neuf est déjà pris par un autre chemin, il reçoit
+`<Nom>_<DossierParent>`, puis `_2`, `_3`…, en traitant les assets dans l'ordre alphabétique de leur chemin : le résultat est le même d'une
+cuisson à l'autre, et chaque collision est une alerte du rapport.
+
+Le rapport (console, journal de la fenêtre, `.md`, `.json`) donne les clés gardées, ajoutées par origine (Lua, Lua clé neuve, liste blanche,
+map), retirées avec leur raison, les collisions, et le diff clé à clé contre ta référence.
+
+**Pas de pack cuit sous la main ?** `assets_toml_reference` (fenêtre : « Assets.toml de référence ») prend un `Assets.toml` seul, ou le dossier
+qui le contient, par exemple une copie de celui du serveur. `ancien_pack` garde son sens : un pack cuit complet (tailles « avant », clés,
+garde-fou des shaders). Un `ancien_pack` qui ne contient que son `Assets.toml` marche comme une référence, avec une NOTE au rapport.
+Le garde-fou des shaders compare d'habitude chaque matériau à celui de l'ancien pack ; sans pack cuit, cette comparaison est impossible :
+l'outil se replie sur « au moins un `.uexp` du pack porte du code de shader (DXBC/DXIL) » et l'écrit en NOTE.
+
+## Superposer au pack en ligne (mode delta)
+
+Par défaut l'outil écrit un pack **complet** : ce que la cuisson ne produit pas n'y est pas, et ses clés sont retirées. Si tu cuis une seule map
+d'un pack qui en contient plusieurs et que tu veux seulement **poser les fichiers changés par-dessus le pack en ligne**, active la
+superposition (`"superposer": true`, case « Superposer au pack en ligne ») et donne la liste des fichiers en ligne (`en_ligne`) :
+
+- le plus simple, un **manifeste md5** fait sur le serveur en une commande :
+  `cd /chemin/Assets && find mon-pack -type f -exec md5sum {} + > md5_enligne.txt` (le préfixe `mon-pack/` est retiré tout seul) ;
+- ou le **dossier** d'une copie locale du pack en ligne (les md5 sont calculés).
+
+Alors une clé de la référence est gardée si son fichier est cuit **ou** présent en ligne, les dossiers montés en ligne restent dans
+`unreal_folders`, et l'outil écrit à côté du rapport :
+
+- `a_envoyer_<pack>.txt` : la liste minimale des fichiers à envoyer (« md5 taille chemin », nouveaux et changés, `Assets.toml` compris) ;
+- `en_ligne_non_produits_<pack>.txt` : les fichiers en ligne que cette cuisson ne produit plus. **Ils ne sont jamais supprimés** : à toi de voir.
+
+Le cooker change quelques octets d'une `.umap` d'une cuisson à l'autre, même sans rien modifier. Quand la version en ligne d'un fichier est
+disponible en local (dossier `en_ligne`, ancien pack, `.precedent`, ou les dossiers de `en_ligne_copies`), l'outil compte les octets qui
+diffèrent et marque « changé (bruit probable : N octets diffèrent) » ; sinon il le dit sans pouvoir mesurer. Ces fichiers restent dans la
+liste à envoyer. Mesuré sur une map de 3 700 paquets cuite deux fois sans rien changer : 8 969 fichiers sur 8 972 identiques, seuls la `.umap`
+(19 octets) et son `.uexp` (203 octets) diffèrent.
+
+`assembler` refait l'assemblage (pack, `Assets.toml`, superposition, rapport) à partir de la dernière cuisson du dossier de travail, sans
+relancer Unreal : pratique pour essayer une autre référence ou le mode superposition.
 
 ## Vérifier un pack avant de le livrer
 
@@ -171,8 +230,10 @@ Le vérificateur ne lit que les références dures : pour une certitude complèt
 
 ## Limites connues
 
-- Les clés Lua construites par concaténation ne peuvent pas être devinées : elles sont signalées, ajoute-les à la liste blanche.
-- Sans ancien pack, l'`Assets.toml` ne contient que les maps et les clés trouvées dans le Lua.
+- Les concaténations plus complexes qu'un préfixe connu (`P.PACK .. "::" .. geste.asset`, `K(variable)`) ne peuvent pas être devinées : elles
+  sont signalées avec fichier:ligne, ajoute les assets à la liste blanche.
+- Un préfixe n'est résolu que s'il est affecté une seule fois à une chaîne dans le même fichier (`PACK = "mon-pack"`, `B.PACK = "mon-pack"`).
+- Sans référence, l'`Assets.toml` ne contient que les maps, les clés du Lua et celles de la liste blanche.
 - Cuisson prouvée en Unreal 5.7 uniquement ; le plugin compile en 5.5.
 - Windows seulement pour l'instant.
 

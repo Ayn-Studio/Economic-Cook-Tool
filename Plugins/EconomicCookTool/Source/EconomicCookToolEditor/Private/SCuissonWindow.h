@@ -24,10 +24,11 @@ public:
 
 private:
 	FString RacinePlugin;
-	TSharedPtr<SEditableTextBox> TxtProjet, TxtMoteurInclus, TxtTravail, TxtSortie, TxtNomPack, TxtDossiers, TxtLua, TxtPacksAssets, TxtAncienPack, TxtCopie;
+	TSharedPtr<SEditableTextBox> TxtProjet, TxtMoteurInclus, TxtTravail, TxtSortie, TxtNomPack, TxtDossiers, TxtLua, TxtPacksAssets, TxtAncienPack, TxtReference, TxtEnLigne, TxtCopie;
 	TSharedPtr<SMultiLineEditableTextBox> TxtCartes, TxtListeBlanche, TxtJournal;
 	bool bPlugin = true;
 	bool bSansDdcMateriaux = false;
+	bool bSuperposer = false;
 
 	FProcHandle Proc;
 	void* PipeRead = nullptr;

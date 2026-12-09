@@ -7,7 +7,7 @@ import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config, duree, toml_assets, ue
+from . import cles as cles_mod, config, duree, enligne, toml_assets, ue
 from .chemins import EXT_CUIT, Montages, lire_taille_cuite, norm, octets_lisibles
 
 import re
@@ -247,7 +247,7 @@ def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_fina
         avec_dx = sum(1 for v in dx_nouv.values() if v)
         sans = []
         comparés = 0
-        if cfg["ancien_pack"]:
+        if cfg.get("_ancien_pack_cuit"):
             anciens = {k: cfg["ancien_pack"] + "/" + k for k in nouveaux if os.path.exists(cfg["ancien_pack"] + "/" + k)}
             dx_anc = a_dx_liste(anciens.values())
             for k, o in anciens.items():
@@ -261,62 +261,54 @@ def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_fina
             if comparés == 0 and avec_dx == 0 and len(nouveaux) > 0:
                 R["alertes"].append("aucun matériau avec code de shader trouvé : contrôle sans valeur, vérifier la cuisson")
         else:
-            R["shaders"] = {"uexp": len(nouveaux), "uexp_avec_shaders": avec_dx, "compares_a_l_ancien_pack": 0, "perdus": None}
+            # pas d'ancien pack CUIT (rien, ou seulement un Assets.toml de référence) : repli sur « au moins un .uexp avec DXBC/DXIL »
+            R["shaders"] = {"uexp": len(nouveaux), "uexp_avec_shaders": avec_dx, "compares_a_l_ancien_pack": 0, "perdus": None,
+                            "mode": "repli : au moins un .uexp avec DXBC/DXIL (pas d'ancien pack cuit pour comparer)"}
             if avec_dx == 0 and len(nouveaux) > 0:
                 raise SystemExit("garde-fou shaders : aucun fichier cuit ne porte de code de shader (DXBC/DXIL) : matériaux gris à prévoir")
+            if cfg.get("_toml_reference"):
+                R["alertes"].append("NOTE garde-fou des shaders : référence sans pack cuit, comparaison matériau par matériau impossible ; "
+                                    "contrôle de repli passé (%d .uexp sur %d portent du code de shader)" % (avec_dx, len(nouveaux)))
 
     # ---- 3. Assets.toml
     t_toml = duree.etape("assemblage : Assets.toml et clés")
     t_toml.__enter__()
-    entrees = {s: [] for s in toml_assets.SECTIONS}
-    rapport_cles = {"gardees": 0, "retirees": [], "ajoutees_lua": 0, "ajoutees_cartes": 0, "doublons": []}
     existe_pack = {k.rsplit(".", 1)[0].lower() for k in vus if k.endswith((".uasset", ".umap"))}
 
-    def fichier_present(chemin):
-        # `chemin` d'Assets.toml : plugin -> Plug/sous/Asset ; /Game -> Dossier/sous/Asset
+    def cle_fichier(chemin):
+        # `chemin` d'Assets.toml : plugin -> Plug/sous/Asset ; /Game -> Dossier/sous/Asset  => chemin relatif dans le pack, sans extension
         parts = chemin.split("/")
-        k = (parts[0] + "/Content/" + "/".join(parts[1:])) if cfg["plugin"] else chemin
-        return k.lower() in existe_pack
+        return (parts[0] + "/Content/" + "/".join(parts[1:])) if cfg["plugin"] else chemin
 
-    deja = set()
-    if cfg["ancien_pack"]:
-        a = toml_assets.lire(cfg["ancien_pack"] + "/Assets.toml")
-        for cle, (section, brut, chemin) in a["entrees"].items():
-            if fichier_present(chemin):
-                entrees[section].append((cle, brut))
-                deja.add(cle)
-                rapport_cles["gardees"] += 1
-            else:
-                rapport_cles["retirees"].append("%s::%s -> %s" % (cfg["nom_pack"], cle, chemin))
-    if not cfg["ancien_pack"]:
-        packs = toml_assets.inventaire_packs(cfg["packs_assets"]) if cfg["packs_assets"] else {}
-        for r in (analyse.get("lua") or {}).get("resolues", []):
-            if not config.dans_pack(cfg, r["paquet"]):
-                continue
-            e = packs.get(r["pack"], {}).get("entrees", {}).get(r["cle"])
-            if not e:
-                continue
-            section, brut, chemin = e
-            if r["cle"] in deja:
-                rapport_cles["doublons"].append(r["cle"])
-                continue
-            if fichier_present(chemin):
-                entrees[section].append((r["cle"], brut))
-                deja.add(r["cle"])
-                rapport_cles["ajoutees_lua"] += 1
-            else:
-                rapport_cles["retirees"].append("%s::%s -> %s (fichier non cuit)" % (r["pack"], r["cle"], chemin))
-    for m in cfg["maps"]:
-        if not config.dans_pack(cfg, m):
-            continue
-        nom = m.rsplit("/", 1)[-1]
-        chemin = toml_assets.paquet_vers_chemin(m, cfg["plugin"])
-        if nom not in deja and fichier_present(chemin):
-            entrees["maps"].append((nom, '"%s"' % chemin))
-            deja.add(nom)
-            rapport_cles["ajoutees_cartes"] += 1
+    def fichier_present(chemin):
+        return cle_fichier(chemin).lower() in existe_pack
+
+    ref_en_ligne = None
+    en_ligne = None
+    if cfg.get("superposer"):
+        ref_en_ligne = enligne.EnLigne(cfg["en_ligne"], cfg["nom_pack"])
+
+        def en_ligne(chemin):
+            k = cle_fichier(chemin)
+            return ref_en_ligne.a(k + ".uasset") or ref_en_ligne.a(k + ".umap")
+    reference = toml_assets.lire(cfg["_toml_reference"])["entrees"] if cfg.get("_toml_reference") else {}
+    lua_r = analyse.get("lua") or {}
+    entrees, rapport_cles = cles_mod.planifier(
+        reference, cfg["plugin"], fichier_present, en_ligne=en_ligne, dans_pack=lambda q: config.dans_pack(cfg, q),
+        source_existe=lambda q: bool(mnt.fichier_source(q)), lua_resolues=[r for r in lua_r.get("resolues", []) if "chemin" in r],
+        lua_neuves=lua_r.get("neuves", []), liste_blanche=analyse.get("liste_blanche", []), cartes=cfg["maps"],
+        classes=analyse.get("classes", {}))
+    rapport_cles["reference_toml"] = cfg.get("_toml_reference", "")
+    for c in rapport_cles["collisions"]:
+        R["alertes"].append("COLLISION de clé : " + c)
+    for s in rapport_cles["sections_devinees"]:
+        R["alertes"].append("section devinée : " + s)
     R["cles"] = rapport_cles
     dossiers_toml = list(cfg["dossiers_pack"]) + list(cfg["moteur_inclus"])
+    if ref_en_ligne is not None and cfg.get("_toml_reference"):
+        # superposition : les dossiers déjà montés en ligne le restent (sinon les fichiers gardés en ligne ne seraient plus montés)
+        ref_dossiers = toml_assets.lire(cfg["_toml_reference"])["unreal_folders"]
+        dossiers_toml = ref_dossiers + [d for d in dossiers_toml if d.lower() not in {x.lower() for x in ref_dossiers}]
     version = cfg["version_pack"] or "0.0.1"
     if not version.endswith("-cible"):
         version += "-cible"
@@ -324,9 +316,11 @@ def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_fina
                        {"title": cfg["titre_pack"] or cfg["nom_pack"], "author": cfg["auteur_pack"] or "economic-cook-tool", "version": version},
                        cfg["prerequis"], dossiers_toml, ue.version_moteur(mnt), cfg["plugin"], entrees)
 
-    # ---- 4. contrôle des clés (fichier présent) sur le toml écrit
+    # ---- 4. contrôle des clés (fichier présent, ou en ligne en superposition) sur le toml écrit
     nouveau = toml_assets.lire(pack + "/Assets.toml")
-    manque = [c for c, (s, b, ch) in nouveau["entrees"].items() if not fichier_present(ch)]
+    manque = [c for c, (s, b, ch) in nouveau["entrees"].items() if not fichier_present(ch) and not (en_ligne and en_ligne(ch))]
+    if reference:
+        rapport_cles["diff_reference"] = cles_mod.diff(reference, nouveau["entrees"])
     R["cles_sans_fichier"] = manque
     if manque:
         raise SystemExit("clés sans fichier dans le nouveau pack : %s" % manque[:5])
@@ -337,4 +331,20 @@ def _assembler_dans(cfg, mnt, cuisson, analyse, dossier_travail, pack, pack_fina
         for r in introuvables:
             R["alertes"].append("prérequis « %s » introuvable dans les dossiers Assets donnés (le pack le demandera au chargement)" % r)
     t_toml.__exit__(None, None, None)
+
+    # ---- 5. superposition : liste minimale des fichiers à envoyer
+    if ref_en_ligne is not None:
+        with duree.etape("assemblage : superposition (md5 et delta)"):
+            autres = list(cfg.get("en_ligne_copies") or []) + ([cfg["ancien_pack"]] if cfg.get("_ancien_pack_cuit") else [])
+            if os.path.isdir(pack_final + SUFFIXE_PRECEDENT):
+                autres.append(pack_final + SUFFIXE_PRECEDENT)
+            D = enligne.delta(pack, ref_en_ligne, autres)
+            gardes = {cle_fichier(reference[c][2]).lower() for c in rapport_cles["gardees_en_ligne"] if c in reference}
+            D["en_ligne_non_produits_cites_par_une_cle"] = [x for x in D["en_ligne_non_produits"] if x.lower().rsplit(".", 1)[0] in gardes]
+            D["octets_a_envoyer_lisible"] = octets_lisibles(D["octets_a_envoyer"])
+            R["superposition"] = D
+            print("  superposition : %d fichiers à envoyer (%s : %d nouveaux, %d changés dont %d bruit probable du cooker), %d identiques ; "
+                  "%d fichiers en ligne non produits par cette cuisson (gardés, listés)" % (
+                      len(D["a_envoyer"]), D["octets_a_envoyer_lisible"], len(D["nouveaux"]), len(D["changes"]),
+                      sum(1 for c in D["changes"] if c["bruit"]), D["identiques"], len(D["en_ligne_non_produits"])), flush=True)
     return R
